@@ -1,0 +1,41 @@
+# 환경변수 / API 키
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+
+# Node.js
+node_modules/
+npm-debug.log*
+
+# 데이터베이스
+*.db
+*.sqlite
+*.sqlite3
+
+# 데이터 파일 (대용량)
+data/
+
+# 결과물 (자동 생성 파일)
+results/
+
+# Claude Code 설정
+.claude/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db

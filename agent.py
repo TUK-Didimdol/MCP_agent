@@ -1,0 +1,234 @@
+"""
+agent.py — MFC 입지 최적화 에이전트 (ReAct + 동적 filter_rules + 실제 웹 검색)
+"""
+
+import json
+import os
+import uuid
+import argparse
+
+from google import genai
+from google.genai import types
+
+from config import GEMINI_MODEL, MAX_STEPS, DISPLAY_WIDTH
+from db_setup import init_db, seed_filter_rules
+from utils import gemini_with_retry as _gemini_with_retry
+from ranker import rank_candidates
+from notifier import notify
+from tools import TOOL_DECLARATIONS, TOOL_REGISTRY
+
+
+client = genai.Client(api_key=os.getenv("GEMINI_API_KEY", "YOUR_KEY"))
+
+
+# ════════════════════════════════════════════════════════════
+# 시스템 프롬프트
+# ════════════════════════════════════════════════════════════
+SYSTEM_PROMPT = """당신은 MFC(Micro Fulfillment Center) 입지 분석 전문가 AI 에이전트입니다.
+
+## MFC 입지 판단 기준
+MFC는 소형 물류 거점으로, 아래 두 축으로 입지를 평가한다.
+
+수요 측면 (높을수록 유리)
+- 총인구·직장인 밀도: 퀵커머스 주문량의 직접 대리 지표
+- 20~59세 직장인 비율: 점심·퇴근 후 즉시배송 수요의 핵심 고객층
+
+운영 가능성 (조건 충족 필수)
+- 건물 용도: 근린생활시설·업무시설·창고시설·공장 등 MFC 허용 용도만 가능. 주거 전용 건물은 불가.
+- 층수: 지상 1~2층 또는 지하층이 차량 접근·상하차 동선에 유리. 고층 단독 임차는 불리.
+- 임대료: 구 평균 대비 130% 초과 시 수익성 악화. rent_ratio 1.3 이하 권장.
+
+## 툴 호출 순서 (반드시 준수)
+
+1. load_filter_rules — 항상 첫 번째로 호출. 현재 기준값 파악 없이 다음 단계 진행 금지.
+2. adjust_filter_rules — 사용자가 "연면적 500㎡ 이상", "임대료 120% 이하" 등 수치 조건을 명시한 경우에만 호출.
+3. search_buildings — 지역 후보 건물 발굴.
+   - 자치구 단위: district="강남구"
+   - 행정동 단위: adm_dong="역삼1동" (district 생략 가능, 자동 추론)
+   - 사용자가 건물 구조·건축연도·용도 조건을 지정하면 해당 파라미터를 함께 전달한다.
+     · "연면적 500㎡ 이상" → min_floor_area=500
+     · "연면적 300~800㎡" → min_floor_area=300, max_floor_area=800
+     · "지상 3층 이하" → max_floors=3
+     · "지상 2층 이상" → min_floors=2
+     · "지하층 있는 건물만" → min_basement_floors=1
+     · "2010년 이후 건물" → min_build_year=2010
+     · "창고시설만" → allowed_usages=["창고시설"]
+     · "창고·근린생활시설" → allowed_usages=["창고시설","근린생활시설"]
+   - 건물 구조/연도/용도 조건은 adjust_filter_rules가 아닌 search_buildings 파라미터로 처리한다.
+   - "임대료 80,000원/㎡ 이하" 같은 절대 임대료 조건은 collect_and_filter(max_rent_per_sqm=80000)으로 처리한다.
+4. search_web — 상권 트렌드·경쟁사 동향이 판단에 필요하다고 판단될 때만 호출. 매 분석마다 호출하지 않는다.
+5. collect_and_filter — 후보 건물 데이터 수집 및 점수화. passed_count 확인 후 재시도 여부 결정.
+
+## 후보 부족 시 자기 수정 전략
+
+passed_count < 3이면 다음 순서로 대응한다.
+1단계: collect_and_filter(relax_threshold=true) 재호출 — Soft Filter 임계값 20% 완화
+2단계: 1단계 후도 passed_count < 3이면 expand_search_area 호출 후 인접 구에 대해 search_buildings → collect_and_filter 재실행
+3단계: 2단계까지 수행했으나 여전히 부족하면 현재까지의 결과로 최선의 추천을 제공하고 한계를 명시
+
+## 응답 형식
+
+TOP 3 추천 (행정동 단위, 점수 내림차순):
+  [순위]. [동명] — Soft Score: [점수]점
+  · 유동인구 [N]명 | 직장인비율 [X]% | 임대료비율 [Y]%
+  · 추천 이유: [수치 기반 2문장]
+  · 대표 후보 건물: [주소] (연면적 [N]㎡, 지상[X]층/지하[Y]층)
+
+주의: 탈락 후보가 있으면 주요 탈락 사유를 간략히 언급한다.
+주의: 반드시 "건물 내부 설비(냉장·전기 용량 등)는 현장 확인이 필요합니다"를 마지막에 포함한다.
+
+한국어로 답변하세요."""
+
+
+# ════════════════════════════════════════════════════════════
+# 에이전트 실행
+# ════════════════════════════════════════════════════════════
+def run_agent(query: str) -> str:
+    run_id = str(uuid.uuid4())[:8]
+    print(f"\n{'═'*DISPLAY_WIDTH}")
+    print(f"  MFC 입지 최적화 에이전트  (run_id={run_id})")
+    print(f"  쿼리: {query}")
+    print(f"{'═'*DISPLAY_WIDTH}\n")
+
+    conn = init_db()
+    if conn.execute("SELECT COUNT(*) FROM filter_rules").fetchone()[0] == 0:
+        seed_filter_rules(conn)
+    conn.close()
+
+    messages = [types.Content(role="user", parts=[types.Part(text=query)])]
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM_PROMPT,
+        tools=[types.Tool(function_declarations=TOOL_DECLARATIONS)],
+        temperature=0.2,
+    )
+    final_text   = ""
+    tool_history = []
+    last_top10   = []
+    step         = 0
+
+    while step < MAX_STEPS:
+        step += 1
+        print(f"\n  [Step {step}] Gemini 판단 중...")
+
+        response = _gemini_with_retry(
+            client.models.generate_content,
+            model=GEMINI_MODEL,
+            contents=messages,
+            config=config,
+        )
+        content = response.candidates[0].content
+        messages.append(types.Content(role="model", parts=content.parts))
+
+        thought_parts = [p.text for p in content.parts
+                         if hasattr(p, "text") and p.text and p.text.strip()
+                         and getattr(p, "thought", False)]
+        answer_parts  = [p.text for p in content.parts
+                         if hasattr(p, "text") and p.text and p.text.strip()
+                         and not getattr(p, "thought", False)]
+
+        if thought_parts:
+            thought = " ".join(thought_parts).strip()
+            print(f"  Thought: {thought[:150]}" + ("..." if len(thought) > 150 else ""))
+
+        tool_calls = [p for p in content.parts
+                      if hasattr(p, "function_call") and p.function_call
+                      and p.function_call.name]
+
+        if not tool_calls:
+            final_text = "\n".join(answer_parts).strip()
+            if not final_text and thought_parts:
+                print("  (thinking-only 응답 — 모델에 계속 진행 요청)")
+                messages.append(types.Content(
+                    role="user",
+                    parts=[types.Part(text="계속 진행해서 collect_and_filter를 호출하고 최종 결과를 한국어로 정리해주세요.")],
+                ))
+                continue
+            print(f"\n  [완료 — {step}스텝]\n")
+            break
+
+        tool_results = []
+        for part in tool_calls:
+            fc     = part.function_call
+            t_name = fc.name
+            t_args = dict(fc.args)
+            tool_history.append(t_name)
+
+            print(f"  Action: {t_name}("
+                  + ", ".join(f"{k}={v}" for k, v in t_args.items()
+                              if k not in ("locations", "adjustments"))
+                  + ")")
+
+            handler  = TOOL_REGISTRY.get(t_name)
+            t_result = handler(t_args, run_id) if handler else json.dumps({"error": f"알 수 없는 툴: {t_name}"})
+
+            try:
+                parsed = json.loads(t_result)
+                if t_name == "collect_and_filter" and parsed.get("top10"):
+                    last_top10 = parsed["top10"]
+                if parsed.get("need_retry"):
+                    print("  ⚠  통과 후보 없음 — 재시도 전략 결정 중...")
+            except Exception:
+                pass
+
+            tool_results.append(
+                types.Part(
+                    function_response=types.FunctionResponse(
+                        name=t_name,
+                        response={"result": t_result},
+                    )
+                )
+            )
+
+        messages.append(types.Content(role="user", parts=tool_results))
+
+    else:
+        final_text = "최대 스텝 초과."
+        print(f"  ⚠  MAX_STEPS({MAX_STEPS}) 도달")
+
+    rank_result = rank_candidates(last_top10, "MFC") if last_top10 else {"top3": []}
+    notify(rank_result, run_id)
+
+    print(f"\n{'─'*DISPLAY_WIDTH}")
+    print(f"  run_id={run_id}  |  {step}스텝")
+    print(f"  툴 이력: {' → '.join(tool_history) or '없음'}")
+    print(f"{'═'*DISPLAY_WIDTH}\n")
+    return final_text
+
+
+# ════════════════════════════════════════════════════════════
+# 멀티턴 대화
+# ════════════════════════════════════════════════════════════
+def chat_loop():
+    print("\nMFC 입지 최적화 에이전트")
+    print("예시:")
+    print("  '강남구 MFC 후보 찾아줘'")
+    print("  '역삼1동 MFC 후보 찾아줘'")
+    print("  '연면적 500㎡ 이상, 임대료 120% 이하로 강남구 분석해줘'")
+    print("  '수요 밀도 최우선으로 마포구 MFC 찾아줘'")
+    print("  '강남구인데 후보 없으면 서초구까지 넓혀서 찾아줘'")
+    print("종료: quit\n")
+    while True:
+        q = input("질문: ").strip()
+        if not q:
+            continue
+        if q.lower() in ("quit", "exit", "종료"):
+            print("종료합니다.")
+            break
+        run_agent(q)
+
+
+# ════════════════════════════════════════════════════════════
+# 진입점
+# ════════════════════════════════════════════════════════════
+def main():
+    parser = argparse.ArgumentParser(description="MFC 입지 최적화 에이전트")
+    parser.add_argument("--query", type=str)
+    args = parser.parse_args()
+    if args.query:
+        run_agent(args.query)
+    else:
+        chat_loop()
+
+
+if __name__ == "__main__":
+    main()
