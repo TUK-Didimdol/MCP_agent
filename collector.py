@@ -371,7 +371,7 @@ def collect_candidates(
 
 
 # ════════════════════════════════════════════════════════════
-# 6. DB 저장
+# 5. DB 저장
 # ════════════════════════════════════════════════════════════
 def save_candidates(candidates: list[dict], db_path: str = DB_PATH):
     """수집된 후보지 데이터를 candidates 테이블에 저장한다."""
@@ -382,10 +382,12 @@ def save_candidates(candidates: list[dict], db_path: str = DB_PATH):
     cur.executemany("""
         INSERT INTO candidates
             (run_id, industry, address, lat, lng, zone_type,
-             pop_density, elderly_ratio, worker_ratio)
+             pop_density, elderly_ratio, worker_ratio,
+             floor_area, floors, basement_floors)
         VALUES
             (:run_id, :industry, :address, :lat, :lng, :zone_type,
-             :pop_density, :elderly_ratio, :worker_ratio)
+             :pop_density, :elderly_ratio, :worker_ratio,
+             :floor_area, :floors, :basement_floors)
     """, candidates)
     conn.commit()
     conn.close()

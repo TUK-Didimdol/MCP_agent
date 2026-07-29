@@ -38,12 +38,26 @@ def init_db():
         pop_density     REAL,
         elderly_ratio   REAL,
         worker_ratio    REAL,
+        floor_area      REAL,
+        floors          INTEGER,
+        basement_floors INTEGER,
         soft_score      REAL,
         hard_pass       INTEGER DEFAULT 1,
         final_rank      INTEGER,
         created_at      TEXT    DEFAULT (datetime('now','localtime'))
     )
     """)
+
+    # 기존 DB 마이그레이션: 컬럼 없으면 추가
+    for col, typedef in [
+        ("floor_area", "REAL"),
+        ("floors", "INTEGER"),
+        ("basement_floors", "INTEGER"),
+    ]:
+        try:
+            cur.execute(f"ALTER TABLE candidates ADD COLUMN {col} {typedef}")
+        except Exception:
+            pass
 
     # ── 3. rejection_log ──────────────────────────────────────
     cur.execute("""
