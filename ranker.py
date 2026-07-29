@@ -25,11 +25,17 @@ def _build_prompt(candidates: list[dict], industry: str) -> str:
     cand_lines = []
     for i, c in enumerate(candidates, 1):
         worker = c.get("worker_ratio")
+        floor_area = c.get("floor_area")
+        floors = c.get("floors")
+        basement = c.get("basement_floors")
         line = (
             f"{i}. 주소: {c['address']}\n"
             f"   - 유동인구: {c.get('pop_density', 0):,.0f}명"
             + (f"  직장인비율: {worker:.1%}" if worker is not None else "")
             + f"\n   - Soft Filter 점수: {c.get('soft_score', 0):.1f}점"
+            + (f"\n   - 연면적: {floor_area:,.0f}㎡" if floor_area else "")
+            + (f"  지상 {int(floors)}층" if floors is not None else "")
+            + (f" / 지하 {int(basement)}층" if basement is not None else "")
         )
         cand_lines.append(line)
 
@@ -49,6 +55,13 @@ def _build_prompt(candidates: list[dict], industry: str) -> str:
 [요청]
 위 후보지를 종합적으로 검토하여 TOP 3를 선정하고 각각의 추천 이유를 작성해주세요.
 수치 점수 외에 업종 특성을 고려한 정성적 판단을 포함해주세요.
+
+주의:
+- 지번 번호(예: '123-45') 자체는 입지의 장단점과 무관한 단순 식별자입니다.
+  "구체적인 지번이라 위치 파악이 용이하다" 같은 이유는 쓰지 마세요.
+- Soft Filter 점수가 동일한 후보들은 실제로 동일한 조건(동일 행정동의 인구·직장인 비율)을
+  공유하는 것입니다. 이 경우 연면적·층수·지하층 여부 등 건물 특성 차이로 구분하고,
+  건물 특성마저 비슷하다면 "두 후보는 입지 조건이 사실상 동일하다"고 솔직하게 밝히세요.
 
 반드시 아래 JSON 형식으로만 응답하세요. 다른 텍스트는 포함하지 마세요.
 {{

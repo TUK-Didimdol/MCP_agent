@@ -415,19 +415,22 @@ def _collect_one(loc: dict, industry: str, run_id: str) -> dict | None:
     )
 
     return {
-        "run_id":       run_id,
-        "industry":     industry,
-        "address":      address,
-        "adm_dong":     adm_dong,
-        "district":     district,
-        "lat":          lat,
-        "lng":          lng,
-        "zone_type":    zone,
-        "pop_density":  pop_data["pop_density"],
-        "elderly_ratio":pop_data["elderly_ratio"],
-        "worker_ratio": pop_data["worker_ratio"],
-        "rent_ratio":   rent_ratio,
-        "rent_per_sqm": rent if rent > 0 else None,
+        "run_id":         run_id,
+        "industry":       industry,
+        "address":        address,
+        "adm_dong":       adm_dong,
+        "district":       district,
+        "lat":            lat,
+        "lng":            lng,
+        "zone_type":      zone,
+        "pop_density":    pop_data["pop_density"],
+        "elderly_ratio":  pop_data["elderly_ratio"],
+        "worker_ratio":   pop_data["worker_ratio"],
+        "rent_ratio":     rent_ratio,
+        "rent_per_sqm":   rent if rent > 0 else None,
+        "floor_area":     loc.get("floor_area"),
+        "floors":         loc.get("floors"),
+        "basement_floors":loc.get("basement_floors"),
     }
 
 

@@ -64,7 +64,7 @@ def _locations_from_db(run_id: str) -> list[dict]:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""
-        SELECT district, address, adm_dong, rent, usage, basement_floors
+        SELECT district, address, adm_dong, rent, usage, basement_floors, floor_area, floors
         FROM building_candidates WHERE run_id = ?
     """, (run_id,)).fetchall()
     conn.close()
@@ -75,6 +75,8 @@ def _locations_from_db(run_id: str) -> list[dict]:
         "rent":            r["rent"] or 0,
         "usage":           r["usage"] or "",
         "basement_floors": r["basement_floors"],
+        "floor_area":      r["floor_area"],
+        "floors":          r["floors"],
     } for r in rows]
 
 
@@ -109,6 +111,10 @@ def collect_and_filter(args: dict, run_id: str) -> str:
                         loc["usage"] = str(row.get("주용도코드명", ""))
                     if loc.get("basement_floors") is None:
                         loc["basement_floors"] = int(float(row.get("지하층수", 0) or 0))
+                    if loc.get("floor_area") is None:
+                        loc["floor_area"] = float(row.get("연면적", 0) or 0)
+                    if loc.get("floors") is None:
+                        loc["floors"] = int(float(row.get("지상층수", 0) or 0))
 
         # rent는 실제 매물 임대료가 없으므로 district 기준 구 평균으로 덮어쓴다.
         for loc in locations:
@@ -160,13 +166,16 @@ def collect_and_filter(args: dict, run_id: str) -> str:
         "passed_count":  len(scored),
         "need_retry":    len(scored) == 0,
         "top10": [{
-            "run_id":       run_id,
-            "address":      c["address"],
-            "adm_dong":     c.get("adm_dong", ""),
-            "zone_type":    c.get("zone_type", ""),
-            "pop_density":  round(c.get("pop_density", 0)),
-            "worker_ratio": round(c.get("worker_ratio", 0), 3),
-            "soft_score":   round(c.get("soft_score", 0), 1),
+            "run_id":          run_id,
+            "address":         c["address"],
+            "adm_dong":        c.get("adm_dong", ""),
+            "zone_type":       c.get("zone_type", ""),
+            "pop_density":     round(c.get("pop_density", 0)),
+            "worker_ratio":    round(c.get("worker_ratio", 0), 3),
+            "soft_score":      round(c.get("soft_score", 0), 1),
+            "floor_area":      c.get("floor_area"),
+            "floors":          c.get("floors"),
+            "basement_floors": c.get("basement_floors"),
         } for c in scored[:10]],
         "excluded_sample": [{
             "address": r["address"],
