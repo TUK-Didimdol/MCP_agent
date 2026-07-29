@@ -5,7 +5,7 @@ from config import DB_PATH, RELAX_MULTIPLIER
 from collector import collect_candidates, save_candidates
 from hard_filter import apply_hard_filter
 from soft_filter import apply_soft_filter
-from tools.buildings import _load_buildings, _district_avg_rent
+from tools.buildings import _load_buildings
 
 DECLARATIONS = [
     {
@@ -34,7 +34,6 @@ DECLARATIONS = [
                             "address":         {"type": "string"},
                             "adm_dong":        {"type": "string"},
                             "district":        {"type": "string"},
-                            "rent":            {"type": "number"},
                             "usage":           {"type": "string",
                                                 "description": "건물 주용도코드명"},
                             "basement_floors": {"type": "integer",
@@ -48,10 +47,6 @@ DECLARATIONS = [
                     "default": False,
                     "description": "True면 Soft threshold 20% 완화",
                 },
-                "max_rent_per_sqm": {
-                    "type": "number",
-                    "description": "임대료 절대값 상한 (원/㎡). rent > 0인 후보에만 적용",
-                },
             },
             "required": ["industry"],
         },
@@ -64,7 +59,7 @@ def _locations_from_db(run_id: str) -> list[dict]:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""
-        SELECT district, address, adm_dong, rent, usage, basement_floors, floor_area, floors
+        SELECT district, address, adm_dong, usage, basement_floors, floor_area, floors
         FROM building_candidates WHERE run_id = ?
     """, (run_id,)).fetchall()
     conn.close()
@@ -72,7 +67,6 @@ def _locations_from_db(run_id: str) -> list[dict]:
         "address":         r["address"],
         "adm_dong":        r["adm_dong"] or "",
         "district":        r["district"],
-        "rent":            r["rent"] or 0,
         "usage":           r["usage"] or "",
         "basement_floors": r["basement_floors"],
         "floor_area":      r["floor_area"],
@@ -81,9 +75,8 @@ def _locations_from_db(run_id: str) -> list[dict]:
 
 
 def collect_and_filter(args: dict, run_id: str) -> str:
-    industry         = args["industry"]
-    relax            = args.get("relax_threshold", False)
-    max_rent_per_sqm = args.get("max_rent_per_sqm")
+    industry = args["industry"]
+    relax    = args.get("relax_threshold", False)
 
     locations = _locations_from_db(run_id)
     if locations:
@@ -116,31 +109,15 @@ def collect_and_filter(args: dict, run_id: str) -> str:
                     if loc.get("floors") is None:
                         loc["floors"] = int(float(row.get("지상층수", 0) or 0))
 
-        # rent는 실제 매물 임대료가 없으므로 district 기준 구 평균으로 덮어쓴다.
-        for loc in locations:
-            district = loc.get("district", "")
-            if district:
-                loc["rent"] = _district_avg_rent(district)
-
     if not locations:
         return json.dumps({"error": "수집할 후보 위치가 없습니다."})
 
-    print(f"    └ {len(locations)}개 후보 수집·필터링"
-          + (" [완화 모드]" if relax else "")
-          + (f" [임대료 ≤ {max_rent_per_sqm:,}원/㎡]" if max_rent_per_sqm else ""))
+    print(f"    └ {len(locations)}개 후보 수집·필터링" + (" [완화 모드]" if relax else ""))
 
     candidates = collect_candidates(industry, locations, run_id)
     save_candidates(candidates)
     if not candidates:
         return json.dumps({"error": "데이터 수집 실패"})
-
-    if max_rent_per_sqm:
-        before = len(candidates)
-        candidates = [
-            c for c in candidates
-            if not c.get("rent_per_sqm") or c["rent_per_sqm"] <= max_rent_per_sqm
-        ]
-        print(f"    └ 임대료 하드컷: {before - len(candidates)}개 제외")
 
     candidates, hard_excluded = apply_hard_filter(candidates, industry, run_id=run_id)
     if not candidates:

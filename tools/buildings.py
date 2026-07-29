@@ -1,5 +1,4 @@
 import json
-import re
 import sqlite3
 import time
 
@@ -10,7 +9,7 @@ from config import (
     DEFAULT_MIN_FLOOR_AREA, BUILDING_SAMPLE_LIMIT, BUILDING_CANDIDATE_LIMIT,
     CSV_CACHE_TTL_SECONDS,
 )
-from collector import MFC_BLOCKED_USAGE, load_rent
+from collector import MFC_BLOCKED_USAGE
 from utils import read_csv_or_warn
 
 DECLARATIONS = [
@@ -123,35 +122,20 @@ def _sample_buildings(district: str, min_area: float) -> list[dict]:
     samples = {
         "강남구": [
             {"address": "서울 강남구 테헤란로 152",  "adm_dong": "역삼1동",
-             "district": district, "floor_area": 850.0,  "floors": 8,  "basement_floors": 2, "rent": 98000},
+             "district": district, "floor_area": 850.0,  "floors": 8,  "basement_floors": 2},
             {"address": "서울 강남구 논현로 508",     "adm_dong": "역삼2동",
-             "district": district, "floor_area": 620.0,  "floors": 6,  "basement_floors": 1, "rent": 85000},
+             "district": district, "floor_area": 620.0,  "floors": 6,  "basement_floors": 1},
             {"address": "서울 강남구 강남대로 390",   "adm_dong": "역삼1동",
-             "district": district, "floor_area": 1200.0, "floors": 10, "basement_floors": 3, "rent": 110000},
+             "district": district, "floor_area": 1200.0, "floors": 10, "basement_floors": 3},
         ],
         "마포구": [
             {"address": "서울 마포구 와우산로 94",    "adm_dong": "서교동",
-             "district": district, "floor_area": 780.0,  "floors": 7,  "basement_floors": 1, "rent": 62000},
+             "district": district, "floor_area": 780.0,  "floors": 7,  "basement_floors": 1},
             {"address": "서울 마포구 독막로 331",     "adm_dong": "합정동",
-             "district": district, "floor_area": 540.0,  "floors": 5,  "basement_floors": 0, "rent": 58000},
+             "district": district, "floor_area": 540.0,  "floors": 5,  "basement_floors": 0},
         ],
     }
     return [b for b in samples.get(district, []) if b["floor_area"] >= min_area]
-
-
-_DISTRICT_SUFFIX = re.compile(r"([가-힣]+구)")
-
-
-def _district_avg_rent(district: str) -> float:
-    """
-    자치구 평균 임대료(원/㎡)를 반환한다. 실제 매물 임대료가 없을 때 근사값으로 사용.
-    district에 "서울특별시 강남구"처럼 시도명이 붙어있어도 "강남구"만 추출해 매칭한다.
-    """
-    match = _DISTRICT_SUFFIX.search(district)
-    short = match.group(1) if match else district
-    df  = load_rent()
-    row = df[df["district"].str.contains(short, na=False)]
-    return float(row.iloc[0]["avg_rent_per_sqm"]) if not row.empty else 0
 
 
 def search_buildings(args: dict, run_id: str) -> str:
@@ -220,7 +204,6 @@ def search_buildings(args: dict, run_id: str) -> str:
                 "floor_area":      float(row.get("연면적", 0)),
                 "floors":          int(float(row.get("지상층수", 0) or 0)),
                 "basement_floors": int(float(row.get("지하층수", 0) or 0)),
-                "rent":            _district_avg_rent(b_district),
                 "usage":           str(row.get("주용도코드명", "")),
             })
 
@@ -243,10 +226,10 @@ def search_buildings(args: dict, run_id: str) -> str:
         conn.executemany("""
             INSERT INTO building_candidates
                 (run_id, district, address, adm_dong, floor_area, floors,
-                 basement_floors, usage, rent)
+                 basement_floors, usage)
             VALUES
                 (:run_id, :district, :address, :adm_dong, :floor_area, :floors,
-                 :basement_floors, :usage, :rent)
+                 :basement_floors, :usage)
         """, [{
             "run_id": run_id, "usage": "", "basement_floors": None, **b,
         } for b in buildings])

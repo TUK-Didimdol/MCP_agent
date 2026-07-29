@@ -1,8 +1,8 @@
 """
-districts.py — 자치구 지리 데이터 조회 (인접구·BBOX·상권→구 매핑).
+districts.py — 자치구 지리 데이터 조회 (인접구·BBOX).
 
-서울 25개 구 데이터는 코드가 아니라 DB(districts, area_district_map 테이블)에서
-관리한다. 다른 도시나 구를 추가할 때 코드 수정 없이 DB에 행만 추가하면 된다.
+서울 25개 구 데이터는 코드가 아니라 DB(districts 테이블)에서 관리한다.
+다른 도시나 구를 추가할 때 코드 수정 없이 DB에 행만 추가하면 된다.
 초기 데이터는 db_setup.py의 seed_districts()가 채운다.
 """
 
@@ -52,11 +52,3 @@ def get_adjacent_districts(district: str, db_path: str = DB_PATH) -> list[str]:
     ).fetchone()
     conn.close()
     return json.loads(row[0]) if row else []
-
-
-def get_area_to_district_map(db_path: str = DB_PATH) -> dict[str, str]:
-    """상권명 → 자치구 매핑 전체를 dict로 반환한다 (rent.csv 파싱 시 pandas.map()용)."""
-    conn = sqlite3.connect(db_path)
-    rows = conn.execute("SELECT area, district FROM area_district_map").fetchall()
-    conn.close()
-    return dict(rows)

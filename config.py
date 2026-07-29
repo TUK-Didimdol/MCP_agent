@@ -22,7 +22,6 @@ TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 # ── 데이터 파일 경로 ──────────────────────────────────────────
 BUILDINGS_FILE  = "data/seoul_buildings.csv"
 POPULATION_FILE = "data/living_population.csv"
-RENT_FILE       = "data/rent.csv"
 RESULTS_DIR     = "results"
 
 # ── 에이전트 파라미터 ─────────────────────────────────────────
@@ -32,7 +31,7 @@ BUILDING_CANDIDATE_LIMIT = 20    # 중복 제거 후 최대 후보 수
 DEFAULT_MIN_FLOOR_AREA   = 330   # 기본 최소 연면적 (㎡)
 RELAX_MULTIPLIER         = 1.2   # soft threshold 완화 배수
 GEOCODE_MAX_WORKERS      = 6     # 지오코딩 동시 요청 수 (Kakao rate limit 고려)
-CSV_CACHE_TTL_SECONDS    = 3600  # 인구·임대료·건물대장 CSV 캐시 유효시간 (초). 만료 시 파일 재로드
+CSV_CACHE_TTL_SECONDS    = 3600  # 인구·건물대장 CSV 캐시 유효시간 (초). 만료 시 파일 재로드
 GEOCODE_CACHE_TTL_DAYS   = 30    # 지오코딩 결과 캐시 유효기간 (일). 건물 주소는 거의 안 바뀌므로 길게 설정
 
 # ── Gemini 재시도 ────────────────────────────────────────────
@@ -46,7 +45,11 @@ DISPLAY_WIDTH = 55
 SCORE_AT_STANDARD     = 0.6   # 기준값 충족 시 점수 (0~1)
 FULL_SCORE_MULTIPLIER = 2.0   # 기준값의 N배 이상이면 만점
 
-# 자치구 인접 관계·BBOX·상권명 매핑은 더 이상 여기 하드코딩하지 않는다.
-# db_setup.py의 districts / area_district_map 테이블에서 관리하며,
-# districts.py의 함수(get_adjacent_districts, get_bbox, get_district_center,
-# get_area_to_district_map)로 조회한다.
+# 자치구 인접 관계·BBOX는 더 이상 여기 하드코딩하지 않는다.
+# db_setup.py의 districts 테이블에서 관리하며, districts.py의 함수
+# (get_adjacent_districts, get_bbox, get_district_center)로 조회한다.
+
+# 임대료 관련 코드는 전부 제거했다 (매물 단위 실제 데이터 없이 구 평균만
+# 넣으면 "임대료비율 100%"처럼 실제 데이터인 것으로 보이는 문제가 있었음).
+# 추후 부동산 실거래가 API 등으로 매물 단위 데이터를 확보하면 재도입 가능
+# — collector.py에 임대료 조회 함수 추가 + db_setup.py에 soft filter 룰 추가.

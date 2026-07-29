@@ -1,6 +1,6 @@
 """
 collector.py — 데이터 수집 모듈
-로컬 파일(건축물대장·생활인구·임대료)과 Kakao Local API에서 후보지 데이터를 수집한다.
+로컬 파일(건축물대장·생활인구)과 Kakao Local API에서 후보지 데이터를 수집한다.
 
 필요한 환경변수 (.env):
     KAKAO_REST_KEY   : 주소 → 좌표 변환 (Kakao Local API)
@@ -17,10 +17,10 @@ import pandas as pd
 
 from config import (
     DB_PATH, KAKAO_GEOCODE_URL,
-    POPULATION_FILE, RENT_FILE,
+    POPULATION_FILE,
     GEOCODE_MAX_WORKERS, CSV_CACHE_TTL_SECONDS,
 )
-from districts import get_area_to_district_map, get_district_center
+from districts import get_district_center
 from utils import read_csv_with_encoding_fallback
 
 KAKAO_KEY = os.getenv("KAKAO_REST_KEY", "")
@@ -282,111 +282,13 @@ def get_population(adm_dong: str, industry: str) -> dict:
 
 
 # ════════════════════════════════════════════════════════════
-# 4. 임대료 비율 로드 (파일)
-# ════════════════════════════════════════════════════════════
-_rent_df: pd.DataFrame | None = None
-_rent_df_loaded_at: float = 0.0
-
-def load_rent(filepath: str = RENT_FILE):
-    """
-    임대료 파일 로드.
-    한국부동산원 원본(한글 컬럼, 천원/㎡)을 자동으로 변환한다.
-    캐시는 CSV_CACHE_TTL_SECONDS가 지나면 만료되어 파일을 다시 읽는다.
-    """
-    global _rent_df, _rent_df_loaded_at
-    if _rent_df is not None and (time.time() - _rent_df_loaded_at) < CSV_CACHE_TTL_SECONDS:
-        return _rent_df
-
-    try:
-        raw = read_csv_with_encoding_fallback(filepath, label="rent", header=None, dtype=str)
-
-        # 1행(인덱스 0)에 "No"가 있으면 원본 형식
-        if str(raw.iloc[0, 0]).strip() in ("No", "no", "NO"):
-            data = raw.iloc[3:].copy()   # 실제 데이터는 4행부터
-            n_cols = len(data.columns)
-            data.columns = list(range(n_cols))
-            # 상권명 컬럼 (3번째) 유효성 확인
-            area_col = 3 if n_cols > 3 else n_cols - 1
-            data = data.dropna(subset=[area_col])
-            data["area"] = data[area_col].astype(str).str.strip()
-            # 숫자 컬럼 중 마지막 찾기 (4번 이후)
-            rent_col = None
-            for ci in range(n_cols - 1, area_col, -1):
-                try:
-                    vals = pd.to_numeric(data[ci], errors="coerce").dropna()
-                    if len(vals) > 0:
-                        rent_col = ci
-                        break
-                except (KeyError, Exception):
-                    continue
-            if rent_col is None:
-                raise ValueError("임대료 컬럼을 찾을 수 없음")
-            data["rent_raw"] = pd.to_numeric(data[rent_col], errors="coerce")
-            data = data[data["rent_raw"].notna() & (data["rent_raw"] > 0)]
-            # 천원/㎡ → 원/㎡
-            data["avg_rent_per_sqm"] = (data["rent_raw"] * 1000).astype(int)
-            data["district"] = data["area"].map(get_area_to_district_map())
-            # 자치구별 평균
-            _rent_df = (
-                data[data["district"].notna()]
-                .groupby("district")["avg_rent_per_sqm"]
-                .mean().round().astype(int)
-                .reset_index()
-            )
-        else:
-            # 이미 영문 컬럼이거나 단순 2컬럼 형식
-            _rent_df = read_csv_with_encoding_fallback(filepath, label="rent")
-            # 한글 컬럼명 처리
-            col_map = {}
-            for col in _rent_df.columns:
-                cs = col.strip()
-                if cs in ("지역", "구", "자치구", "시군구"):
-                    col_map[col] = "district"
-                elif "임대료" in cs or "rent" in cs.lower():
-                    col_map[col] = "avg_rent_per_sqm"
-            if col_map:
-                _rent_df = _rent_df.rename(columns=col_map)
-            # 천원/㎡이면 원/㎡으로 변환 (값이 200 이하면 천원 단위로 판단)
-            if "avg_rent_per_sqm" in _rent_df.columns:
-                _rent_df["avg_rent_per_sqm"] = pd.to_numeric(
-                    _rent_df["avg_rent_per_sqm"], errors="coerce"
-                ).fillna(0)
-                if _rent_df["avg_rent_per_sqm"].median() < 500:
-                    _rent_df["avg_rent_per_sqm"] = (_rent_df["avg_rent_per_sqm"] * 1000).astype(int)
-
-        print(f"  [rent] {len(_rent_df)}개 자치구 임대료 로드")
-
-    except FileNotFoundError:
-        print(f"  [rent] 파일 없음: {filepath} — 더미 데이터 사용")
-        _rent_df = pd.DataFrame({
-            "district":        ["강남구", "마포구", "중구"],
-            "avg_rent_per_sqm":[85000,   55000,   70000],
-        })
-    _rent_df_loaded_at = time.time()
-    return _rent_df
-
-def get_rent_ratio(district: str, actual_rent: float) -> float:
-    """
-    해당 구(district)의 상권 평균 임대료 대비 실제 임대료 비율을 반환한다.
-    반환: float (예: 1.25 = 평균의 125%)
-    """
-    df  = load_rent()
-    row = df[df["district"].str.contains(district, na=False)]
-    if row.empty or actual_rent <= 0:
-        return 1.0  # 데이터 없으면 중립값
-    avg = float(row.iloc[0]["avg_rent_per_sqm"])
-    return round(actual_rent / avg, 3) if avg > 0 else 1.0
-
-
-# ════════════════════════════════════════════════════════════
-# 5. 후보지 수집 메인 함수
+# 4. 후보지 수집 메인 함수
 # ════════════════════════════════════════════════════════════
 def _collect_one(loc: dict, industry: str, run_id: str) -> dict | None:
-    """후보지 1개의 좌표·용도·인구·임대료 데이터를 수집한다. 실패 시 None 반환."""
+    """후보지 1개의 좌표·용도·인구 데이터를 수집한다. 실패 시 None 반환."""
     address  = loc["address"]
     adm_dong = loc.get("adm_dong", "")
     district = loc.get("district", "")
-    rent     = loc.get("rent", 0)
 
     # 1) 좌표 변환
     coords = geocode_with_fallback(address, district)
@@ -401,9 +303,6 @@ def _collect_one(loc: dict, industry: str, run_id: str) -> dict | None:
 
     # 3) 생활인구
     pop_data = get_population(adm_dong, industry)
-
-    # 4) 임대료 비율
-    rent_ratio = get_rent_ratio(district, rent)
 
     print(
         f"\n  ▸ {address}\n"
@@ -426,8 +325,6 @@ def _collect_one(loc: dict, industry: str, run_id: str) -> dict | None:
         "pop_density":    pop_data["pop_density"],
         "elderly_ratio":  pop_data["elderly_ratio"],
         "worker_ratio":   pop_data["worker_ratio"],
-        "rent_ratio":     rent_ratio,
-        "rent_per_sqm":   rent if rent > 0 else None,
         "floor_area":     loc.get("floor_area"),
         "floors":         loc.get("floors"),
         "basement_floors":loc.get("basement_floors"),
@@ -436,12 +333,12 @@ def _collect_one(loc: dict, industry: str, run_id: str) -> dict | None:
 
 def collect_candidates(
     industry: str,
-    locations: list[dict],   # [{"address": str, "adm_dong": str, "district": str, "rent": float}, ...]
+    locations: list[dict],   # [{"address": str, "adm_dong": str, "district": str}, ...]
     run_id: str | None = None,
 ) -> list[dict]:
     """
     후보지 목록을 받아 각 지점의 데이터를 수집한 뒤 리스트로 반환한다.
-    후보지별 좌표 변환·인구·임대료 조회는 서로 독립적인 I/O 작업이라
+    후보지별 좌표 변환·인구 조회는 서로 독립적인 I/O 작업이라
     ThreadPoolExecutor로 동시에 처리해 전체 수집 시간을 단축한다.
 
     Parameters
@@ -485,12 +382,10 @@ def save_candidates(candidates: list[dict], db_path: str = DB_PATH):
     cur.executemany("""
         INSERT INTO candidates
             (run_id, industry, address, lat, lng, zone_type,
-             pop_density, elderly_ratio, worker_ratio, rent_ratio,
-             rent_per_sqm)
+             pop_density, elderly_ratio, worker_ratio)
         VALUES
             (:run_id, :industry, :address, :lat, :lng, :zone_type,
-             :pop_density, :elderly_ratio, :worker_ratio, :rent_ratio,
-             :rent_per_sqm)
+             :pop_density, :elderly_ratio, :worker_ratio)
     """, candidates)
     conn.commit()
     conn.close()
@@ -503,19 +398,16 @@ if __name__ == "__main__":
             "address":  "서울특별시 마포구 홍대입구역 1번 출구",
             "adm_dong": "서교동",
             "district": "마포구",
-            "rent":     62000,   # 원/m²
         },
         {
             "address":  "서울특별시 강남구 역삼역 2번 출구",
             "adm_dong": "역삼1동",
             "district": "강남구",
-            "rent":     95000,
         },
         {
             "address":  "서울특별시 중구 명동역 3번 출구",
             "adm_dong": "명동",
             "district": "중구",
-            "rent":     78000,
         },
     ]
 

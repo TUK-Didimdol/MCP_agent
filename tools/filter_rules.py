@@ -20,7 +20,7 @@ DECLARATIONS = [
         "name": "adjust_filter_rules",
         "description": (
             "사용자 요청에 따라 filter_rules를 동적으로 조정한다. "
-            "'연면적 500㎡ 이상', '임대료 120% 이하', '수요 밀도 최우선' 같은 "
+            "'노인 비율 20% 이하', '수요 밀도 최우선' 같은 "
             "조건을 파싱해서 해당 룰의 value·threshold·weight를 조정한다. "
             "이 조정은 이번 분석(run_id)에만 적용되며 DB나 다른 분석에는 영향을 주지 않는다."
         ),

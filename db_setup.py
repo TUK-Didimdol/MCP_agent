@@ -38,23 +38,12 @@ def init_db():
         pop_density     REAL,
         elderly_ratio   REAL,
         worker_ratio    REAL,
-        rent_ratio      REAL,
-        rent_per_sqm    REAL,               -- 실제 임대료 (원/㎡)
         soft_score      REAL,
         hard_pass       INTEGER DEFAULT 1,
         final_rank      INTEGER,
         created_at      TEXT    DEFAULT (datetime('now','localtime'))
     )
     """)
-
-    # 기존 DB 마이그레이션: 컬럼 없으면 추가
-    for col, typedef in [
-        ("rent_per_sqm", "REAL"),
-    ]:
-        try:
-            cur.execute(f"ALTER TABLE candidates ADD COLUMN {col} {typedef}")
-        except Exception:
-            pass
 
     # ── 3. rejection_log ──────────────────────────────────────
     cur.execute("""
@@ -85,7 +74,6 @@ def init_db():
         floors           INTEGER,
         basement_floors  INTEGER,
         usage            TEXT,
-        rent             REAL,
         road_width       REAL,
         build_year       INTEGER,
         lat              REAL,
@@ -99,7 +87,6 @@ def init_db():
         ("run_id", "TEXT"),
         ("basement_floors", "INTEGER"),
         ("usage", "TEXT"),
-        ("rent", "REAL"),
     ]:
         try:
             cur.execute(f"ALTER TABLE building_candidates ADD COLUMN {col} {typedef}")
@@ -139,16 +126,7 @@ def init_db():
     )
     """)
 
-    # ── 7. area_district_map ────────────────────────────────
-    # 상권명 → 자치구 매핑 (임대료 파일 파싱용)
-    cur.execute("""
-    CREATE TABLE IF NOT EXISTS area_district_map (
-        area      TEXT    PRIMARY KEY,
-        district  TEXT    NOT NULL
-    )
-    """)
-
-    # ── 8. geocode_cache ─────────────────────────────────────
+    # ── 7. geocode_cache ─────────────────────────────────────
     # 같은 주소를 반복 조회할 때마다 Kakao API를 다시 호출하지 않도록 캐싱한다.
     # 실제 Kakao 응답만 캐싱하고(구 중심 좌표 근사값은 캐싱 안 함),
     # GEOCODE_CACHE_TTL_DAYS 지나면 만료시켜 다시 조회하게 한다.
@@ -167,13 +145,13 @@ def init_db():
 
     conn.commit()
     seed_districts(conn)
-    print("✓ 테이블 생성 완료 (8개)")
+    print("✓ 테이블 생성 완료 (7개)")
     return conn
 
 
 def seed_districts(conn):
     """
-    서울 25개 자치구의 인접구·BBOX, 상권→구 매핑을 시드한다.
+    서울 25개 자치구의 인접구·BBOX를 시드한다.
     INSERT OR IGNORE라 이미 데이터가 있으면 아무 것도 하지 않으므로
     매 init_db 호출 시 불러도 안전하다.
     """
@@ -211,25 +189,6 @@ def seed_districts(conn):
         "INSERT OR IGNORE INTO districts (city, district, bbox, adjacent) VALUES ('서울', ?, ?, ?)",
         [(d, bbox, json.dumps(adj, ensure_ascii=False)) for d, bbox, adj in districts],
     )
-
-    area_map = {
-        "광화문": "종로구", "북촌": "종로구", "서촌": "종로구", "종로": "종로구",
-        "을지로": "중구",   "명동": "중구",   "남대문": "중구",  "충무로": "중구",
-        "시청":   "중구",   "동대문": "중구", "방산시장": "중구",
-        "강남대로": "강남구", "강남": "강남구", "역삼": "강남구",
-        "삼성":   "강남구", "선릉": "강남구", "압구정": "강남구", "청담": "강남구",
-        "교대역": "서초구", "서초": "서초구",
-        "잠실":   "송파구", "방이": "송파구", "가락": "송파구",
-        "홍대":   "마포구", "합정": "마포구",
-        "신촌":   "서대문구",
-        "이태원": "용산구", "한남": "용산구",
-        "성수":   "성동구", "왕십리": "성동구",
-        "건대":   "광진구", "노원": "노원구",
-    }
-    cur.executemany(
-        "INSERT OR IGNORE INTO area_district_map (area, district) VALUES (?, ?)",
-        list(area_map.items()),
-    )
     conn.commit()
 
 
@@ -251,6 +210,14 @@ def seed_filter_rules(conn):
 
         # ── MFC Soft Filter (행정동 단위) ────────────────────
         # 가중치 합계: 0.50 + 0.35 + 0.15 = 1.00 (만점 100점)
+        #
+        # 임대료 관련 코드는 전부 제거했다. 매물 단위 실제 임대료 없이는
+        # 구 평균으로만 채울 수 있는데, 그러면 모든 후보의 rent_ratio가 항상
+        # 정확히 1.0이 되어 점수·탈락 판정에 실질적 영향이 없으면서도
+        # "임대료비율 100%"처럼 실제 데이터인 것으로 보이는 문제가 있었다.
+        # 추후 부동산 실거래가 API 등으로 매물 단위 데이터를 확보하면,
+        # collector.py에 임대료 조회 함수를 다시 추가하고 여기에 soft filter
+        # 룰(field="rent_ratio", operator="<=")을 다시 넣는 방식으로 확장 가능.
         (
             "MFC", "soft", "pop_density", ">=",
             "3000",

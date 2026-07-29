@@ -266,7 +266,6 @@ if __name__ == "__main__":
             "zone_type":     "일반상업지역",
             "pop_density":   7800, "elderly_ratio": 0.06,
             "worker_ratio":  0.42,
-            "rent_ratio":    1.25,
         },
         {
             "run_id": "test-002", "industry": "MFC",
@@ -275,7 +274,6 @@ if __name__ == "__main__":
             "zone_type":     "제2종일반주거지역",
             "pop_density":   4200, "elderly_ratio": 0.10,
             "worker_ratio":  0.38,
-            "rent_ratio":    1.45,
         },
         {
             "run_id": "test-002", "industry": "MFC",
@@ -284,7 +282,6 @@ if __name__ == "__main__":
             "zone_type":     "일반상업지역",
             "pop_density":   5600, "elderly_ratio": 0.12,
             "worker_ratio":  0.28,
-            "rent_ratio":    1.85,   # 임대료 threshold 초과 → 제외
         },
         {
             "run_id": "test-002", "industry": "MFC",
@@ -293,7 +290,6 @@ if __name__ == "__main__":
             "zone_type":     "준주거지역",
             "pop_density":   6100, "elderly_ratio": 0.07,
             "worker_ratio":  0.45,
-            "rent_ratio":    1.38,
         },
     ]
 
