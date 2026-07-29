@@ -18,9 +18,9 @@ import pandas as pd
 from config import (
     DB_PATH, KAKAO_GEOCODE_URL,
     POPULATION_FILE, RENT_FILE,
-    GEOCODE_MAX_WORKERS, AREA_TO_DISTRICT, DISTRICT_CENTER,
-    CSV_CACHE_TTL_SECONDS,
+    GEOCODE_MAX_WORKERS, CSV_CACHE_TTL_SECONDS,
 )
+from districts import get_area_to_district_map, get_district_center
 from utils import read_csv_with_encoding_fallback
 
 KAKAO_KEY = os.getenv("KAKAO_REST_KEY", "")
@@ -76,8 +76,9 @@ def geocode_with_fallback(
             return result
 
     # 3차: 구 중심 좌표 근사
-    if district and district in DISTRICT_CENTER:
-        lat, lng = DISTRICT_CENTER[district]
+    center = get_district_center(district) if district else None
+    if center:
+        lat, lng = center
         print(f"  [geocode] '{address}' → {district} 중심 좌표 근사 (lat={lat:.4f}, lng={lng:.4f})")
         return lat, lng
 
@@ -275,7 +276,7 @@ def load_rent(filepath: str = RENT_FILE):
             data = data[data["rent_raw"].notna() & (data["rent_raw"] > 0)]
             # 천원/㎡ → 원/㎡
             data["avg_rent_per_sqm"] = (data["rent_raw"] * 1000).astype(int)
-            data["district"] = data["area"].map(AREA_TO_DISTRICT)
+            data["district"] = data["area"].map(get_area_to_district_map())
             # 자치구별 평균
             _rent_df = (
                 data[data["district"].notna()]

@@ -4,7 +4,8 @@ import sqlite3
 
 import requests
 
-from config import ADJACENT, DB_PATH, TAVILY_SEARCH_URL
+from config import DB_PATH, TAVILY_SEARCH_URL
+from districts import get_adjacent_districts
 
 _TAVILY_KEY = os.getenv("TAVILY_API_KEY", "YOUR_KEY")
 
@@ -90,7 +91,7 @@ def search_web(args: dict, run_id: str) -> str:
 
 def expand_search_area(args: dict, run_id: str) -> str:
     orig     = args["original_district"]
-    adjacent = ADJACENT.get(orig)
+    adjacent = get_adjacent_districts(orig)
     if not adjacent:
         print(f"    └ '{orig}' 인접 구 정보 없음")
         return json.dumps({
