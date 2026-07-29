@@ -7,9 +7,11 @@ DB를 바꾸지 않으므로 오버라이드는 해당 run_id 안에서만 유�
 """
 
 import json
+import threading
 from collections import defaultdict
 
 _overrides: dict[str, dict[str, dict]] = defaultdict(dict)
+_lock = threading.Lock()   # 웹 서버 환경에서 여러 요청이 동시에 _overrides에 접근할 수 있으므로 보호
 
 
 def _parse_value(raw):
@@ -25,13 +27,14 @@ def _parse_value(raw):
 
 def set_override(run_id: str, field: str, *,
                   new_value=None, new_threshold=None, new_weight=None) -> None:
-    entry = _overrides[run_id].setdefault(field, {})
-    if new_value is not None:
-        entry["value"] = _parse_value(new_value)
-    if new_threshold is not None:
-        entry["threshold"] = float(new_threshold)
-    if new_weight is not None:
-        entry["weight"] = float(new_weight)
+    with _lock:
+        entry = _overrides[run_id].setdefault(field, {})
+        if new_value is not None:
+            entry["value"] = _parse_value(new_value)
+        if new_threshold is not None:
+            entry["threshold"] = float(new_threshold)
+        if new_weight is not None:
+            entry["weight"] = float(new_weight)
 
 
 def apply_overrides(rules: list[dict], run_id: str) -> list[dict]:
@@ -39,9 +42,13 @@ def apply_overrides(rules: list[dict], run_id: str) -> list[dict]:
     base rules(리스트, dict마다 'field' 키 필요)에 run_id 오버라이드를 병합한
     새 리스트를 반환한다. 원본 rules는 변경하지 않는다.
     """
-    run_over = _overrides.get(run_id)
-    if not run_over:
-        return rules
+    with _lock:
+        run_over = _overrides.get(run_id)
+        if not run_over:
+            return rules
+        # 공유 딕셔너리 접근은 락 안에서 스냅샷만 뜨고, 병합·재정규화 계산은
+        # 락 밖에서 수행해 락을 오래 잡지 않는다.
+        run_over = {field: dict(v) for field, v in run_over.items()}
 
     merged = [{**r, **run_over.get(r["field"], {})} for r in rules]
 
@@ -59,4 +66,5 @@ def apply_overrides(rules: list[dict], run_id: str) -> list[dict]:
 
 
 def clear_overrides(run_id: str) -> None:
-    _overrides.pop(run_id, None)
+    with _lock:
+        _overrides.pop(run_id, None)
