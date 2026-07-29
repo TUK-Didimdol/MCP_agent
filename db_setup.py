@@ -5,6 +5,8 @@ from config import DB_PATH
 
 def init_db():
     conn = sqlite3.connect(DB_PATH)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     cur = conn.cursor()
 
     # ── 1. filter_rules ───────────────────────────────────────
@@ -74,19 +76,35 @@ def init_db():
     # ── 4. building_candidates ────────────────────────────
     cur.execute("""
     CREATE TABLE IF NOT EXISTS building_candidates (
-        id           INTEGER PRIMARY KEY AUTOINCREMENT,
-        district     TEXT    NOT NULL,
-        address      TEXT    NOT NULL,
-        adm_dong     TEXT,
-        floor_area   REAL,
-        floors       INTEGER,
-        road_width   REAL,
-        build_year   INTEGER,
-        lat          REAL,
-        lng          REAL,
-        fetched_at   TEXT    DEFAULT (datetime('now','localtime'))
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id           TEXT,
+        district         TEXT    NOT NULL,
+        address          TEXT    NOT NULL,
+        adm_dong         TEXT,
+        floor_area       REAL,
+        floors           INTEGER,
+        basement_floors  INTEGER,
+        usage            TEXT,
+        rent             REAL,
+        road_width       REAL,
+        build_year       INTEGER,
+        lat              REAL,
+        lng              REAL,
+        fetched_at       TEXT    DEFAULT (datetime('now','localtime'))
     )
     """)
+
+    # 기존 DB 마이그레이션: 컬럼 없으면 추가
+    for col, typedef in [
+        ("run_id", "TEXT"),
+        ("basement_floors", "INTEGER"),
+        ("usage", "TEXT"),
+        ("rent", "REAL"),
+    ]:
+        try:
+            cur.execute(f"ALTER TABLE building_candidates ADD COLUMN {col} {typedef}")
+        except Exception:
+            pass
 
     # ── 5. filter_rules_snapshot ──────────────────────────
     cur.execute("""

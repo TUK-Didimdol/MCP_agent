@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 
 import pandas as pd
@@ -7,7 +8,7 @@ from config import (
     BUILDINGS_FILE, DB_PATH,
     DEFAULT_MIN_FLOOR_AREA, BUILDING_SAMPLE_LIMIT, BUILDING_CANDIDATE_LIMIT,
 )
-from collector import MFC_BLOCKED_USAGE
+from collector import MFC_BLOCKED_USAGE, load_rent
 
 DECLARATIONS = [
     {
@@ -133,6 +134,21 @@ def _sample_buildings(district: str, min_area: float) -> list[dict]:
     return [b for b in samples.get(district, []) if b["floor_area"] >= min_area]
 
 
+_DISTRICT_SUFFIX = re.compile(r"([가-힣]+구)")
+
+
+def _district_avg_rent(district: str) -> float:
+    """
+    자치구 평균 임대료(원/㎡)를 반환한다. 실제 매물 임대료가 없을 때 근사값으로 사용.
+    district에 "서울특별시 강남구"처럼 시도명이 붙어있어도 "강남구"만 추출해 매칭한다.
+    """
+    match = _DISTRICT_SUFFIX.search(district)
+    short = match.group(1) if match else district
+    df  = load_rent()
+    row = df[df["district"].str.contains(short, na=False)]
+    return float(row.iloc[0]["avg_rent_per_sqm"]) if not row.empty else 0
+
+
 def search_buildings(args: dict, run_id: str) -> str:
     district            = args.get("district", "")
     adm_dong_query      = args.get("adm_dong", "")
@@ -191,14 +207,15 @@ def search_buildings(args: dict, run_id: str) -> str:
         filtered = filtered.nlargest(BUILDING_SAMPLE_LIMIT, "연면적")
 
         for _, row in filtered.iterrows():
+            b_district = str(row.get("시군구코드명", district))
             buildings.append({
                 "address":         str(row.get("대지위치", "")),
                 "adm_dong":        str(row.get("법정동코드명", adm_dong_query or district)),
-                "district":        str(row.get("시군구코드명", district)),
+                "district":        b_district,
                 "floor_area":      float(row.get("연면적", 0)),
                 "floors":          int(float(row.get("지상층수", 0) or 0)),
                 "basement_floors": int(float(row.get("지하층수", 0) or 0)),
-                "rent":            0,
+                "rent":            _district_avg_rent(b_district),
                 "usage":           str(row.get("주용도코드명", "")),
             })
 
@@ -219,10 +236,15 @@ def search_buildings(args: dict, run_id: str) -> str:
     if buildings:
         conn = sqlite3.connect(DB_PATH)
         conn.executemany("""
-            INSERT OR IGNORE INTO building_candidates
-                (district, address, adm_dong, floor_area, floors)
-            VALUES (:district, :address, :adm_dong, :floor_area, :floors)
-        """, buildings)
+            INSERT INTO building_candidates
+                (run_id, district, address, adm_dong, floor_area, floors,
+                 basement_floors, usage, rent)
+            VALUES
+                (:run_id, :district, :address, :adm_dong, :floor_area, :floors,
+                 :basement_floors, :usage, :rent)
+        """, [{
+            "run_id": run_id, "usage": "", "basement_floors": None, **b,
+        } for b in buildings])
         conn.commit()
         conn.close()
 

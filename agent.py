@@ -22,6 +22,29 @@ client = genai.Client(api_key=os.getenv("GEMINI_API_KEY", "YOUR_KEY"))
 
 
 # ════════════════════════════════════════════════════════════
+# 입력 검증
+# ════════════════════════════════════════════════════════════
+MAX_QUERY_LEN = 300
+_TOPIC_KEYWORDS = ["MFC", "입지", "후보", "분석", "필터", "가중치",
+                   "임대료", "유동인구", "직장인", "건물", "구", "동"]
+
+
+class QueryValidationError(Exception):
+    pass
+
+
+def validate_query(query: str) -> str:
+    query = query.strip()
+    if not query:
+        raise QueryValidationError("빈 질의입니다.")
+    if len(query) > MAX_QUERY_LEN:
+        raise QueryValidationError(f"질의가 너무 깁니다 ({MAX_QUERY_LEN}자 이하로 입력해주세요).")
+    if not any(kw in query for kw in _TOPIC_KEYWORDS):
+        raise QueryValidationError("MFC 입지 분석과 관련된 질의를 입력해주세요.")
+    return query
+
+
+# ════════════════════════════════════════════════════════════
 # 시스템 프롬프트
 # ════════════════════════════════════════════════════════════
 SYSTEM_PROMPT = """당신은 MFC(Micro Fulfillment Center) 입지 분석 전문가 AI 에이전트입니다.
@@ -84,6 +107,7 @@ TOP 3 추천 (행정동 단위, 점수 내림차순):
 # 에이전트 실행
 # ════════════════════════════════════════════════════════════
 def run_agent(query: str) -> str:
+    query  = validate_query(query)
     run_id = str(uuid.uuid4())[:8]
     print(f"\n{'═'*DISPLAY_WIDTH}")
     print(f"  MFC 입지 최적화 에이전트  (run_id={run_id})")

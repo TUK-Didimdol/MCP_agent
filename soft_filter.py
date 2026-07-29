@@ -146,6 +146,13 @@ def apply_soft_filter(
         print(f"  [soft_filter] '{industry}' 룰 없음 — 점수 없이 반환")
         return candidates, []
 
+    total_weight = sum(r["weight"] for r in rules)
+    if abs(total_weight - 1.0) > 0.01:
+        raise ValueError(
+            f"'{industry}' soft filter 가중치 합이 {total_weight:.3f}로 1.0이 아닙니다. "
+            f"filter_rules 테이블을 확인하거나 adjust_filter_rules로 재정규화하세요."
+        )
+
     conn = sqlite3.connect(db_path)
     cur  = conn.cursor()
 
