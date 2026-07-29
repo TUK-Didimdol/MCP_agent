@@ -11,6 +11,7 @@ from config import (
     CSV_CACHE_TTL_SECONDS,
 )
 from collector import MFC_BLOCKED_USAGE, load_rent
+from utils import read_csv_or_warn
 
 DECLARATIONS = [
     {
@@ -86,17 +87,13 @@ def _load_buildings(filepath: str = BUILDINGS_FILE) -> pd.DataFrame:
     base_cols = ["대지위치", "시군구코드명", "법정동코드명",
                  "연면적", "지상층수", "지하층수", "주용도코드명"]
     try:
-        header = pd.read_csv(
-            filepath, encoding="euc-kr", encoding_errors="ignore", nrows=0
-        ).columns.tolist()
+        header = read_csv_or_warn(filepath, nrows=0).columns.tolist()
         year_col = next((c for c in header if "사용승인" in c or "준공" in c), None)
         usecols  = base_cols + ([year_col] if year_col else [])
 
-        _buildings_df = pd.read_csv(
-            filepath, encoding="euc-kr", encoding_errors="ignore",
-            dtype=str, usecols=usecols,
+        _buildings_df = read_csv_or_warn(
+            filepath, label="buildings", dtype=str, usecols=usecols,
         )
-        print("  [buildings] 인코딩: euc-kr")
         _buildings_df["연면적"]   = pd.to_numeric(_buildings_df["연면적"],   errors="coerce").fillna(0)
         _buildings_df["지상층수"] = pd.to_numeric(_buildings_df["지상층수"], errors="coerce").fillna(0)
         _buildings_df["지하층수"] = pd.to_numeric(_buildings_df["지하층수"], errors="coerce").fillna(0)

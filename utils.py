@@ -19,6 +19,24 @@ def read_csv_with_encoding_fallback(filepath: str, label: str = "", **kwargs) ->
     raise ValueError(f"인코딩 감지 실패: {filepath}")
 
 
+def read_csv_or_warn(filepath: str, label: str = "", **kwargs) -> pd.DataFrame:
+    """
+    표준 인코딩(_ENCODINGS)으로 시도하고, 전부 실패하면 euc-kr로 손상된
+    바이트를 치환 문자(�)로 강제 대체해서라도 로드한다.
+    errors="ignore"처럼 조용히 넘어가지 않고, 손상된 문자 수를 반드시
+    경고 로그로 남겨 원본 파일 점검이 필요함을 알린다.
+    """
+    try:
+        return read_csv_with_encoding_fallback(filepath, label=label, **kwargs)
+    except ValueError:
+        with open(filepath, "rb") as f:
+            raw = f.read()
+        n_broken = raw.decode("euc-kr", errors="replace").count("�")
+        print(f"  [{label}] 표준 인코딩 모두 실패 — euc-kr로 강제 로드 "
+              f"(손상된 문자 {n_broken}개를 �로 대체함, 원본 파일 점검 권장)")
+        return pd.read_csv(filepath, encoding="euc-kr", encoding_errors="replace", **kwargs)
+
+
 def gemini_with_retry(call, *args, **kwargs):
     """503/429 일시 오류에 지수 백오프 재시도."""
     delay = GEMINI_RETRY_DELAY

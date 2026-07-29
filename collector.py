@@ -335,7 +335,7 @@ def load_rent(filepath: str = RENT_FILE):
             )
         else:
             # 이미 영문 컬럼이거나 단순 2컬럼 형식
-            _rent_df = pd.read_csv(filepath, encoding="utf-8-sig")
+            _rent_df = read_csv_with_encoding_fallback(filepath, label="rent")
             # 한글 컬럼명 처리
             col_map = {}
             for col in _rent_df.columns:
