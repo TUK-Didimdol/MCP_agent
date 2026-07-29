@@ -9,6 +9,7 @@ import json
 import sqlite3
 
 from config import DB_PATH, SCORE_AT_STANDARD, FULL_SCORE_MULTIPLIER
+from run_overrides import apply_overrides
 
 MAX_SCORE = 100.0
 
@@ -16,9 +17,10 @@ MAX_SCORE = 100.0
 # ════════════════════════════════════════════════════════════
 # 1. filter_rules에서 soft 룰 로드
 # ════════════════════════════════════════════════════════════
-def load_soft_rules(industry: str, db_path: str = DB_PATH) -> list[dict]:
+def load_soft_rules(industry: str, db_path: str = DB_PATH, run_id: str | None = None) -> list[dict]:
     """
     해당 업종의 Soft Filter 룰을 DB에서 읽어온다.
+    run_id가 있으면 이번 분석에서만 유효한 임시 조정(adjust_filter_rules)을 반영한다.
 
     반환 예시:
     [
@@ -54,6 +56,8 @@ def load_soft_rules(industry: str, db_path: str = DB_PATH) -> list[dict]:
             "threshold":   float(r["threshold"]) if r["threshold"] else None,
             "description": r["description"],
         })
+    if run_id:
+        rules = apply_overrides(rules, run_id)
     return rules
 
 
@@ -123,9 +127,11 @@ def _log_rejection(candidate: dict, rule: dict, reason: str,
 # 4. Soft Filter 메인 함수
 # ════════════════════════════════════════════════════════════
 def apply_soft_filter(
-    candidates: list[dict],
-    industry:   str,
-    db_path:    str = DB_PATH,
+    candidates:      list[dict],
+    industry:        str,
+    db_path:         str = DB_PATH,
+    run_id:          str | None = None,
+    relax_multiplier: float = 1.0,
 ) -> tuple[list[dict], list[dict]]:
     """
     Soft Filter를 적용해 후보를 점수화하고 threshold 초과 후보를 제외한다.
@@ -135,16 +141,25 @@ def apply_soft_filter(
     candidates : collector.collect_candidates()의 반환값
     industry   : 'MFC'
     db_path    : SQLite DB 경로
+    run_id     : 이번 분석의 adjust_filter_rules 임시 조정을 반영하려면 지정
+    relax_multiplier : 1.0보다 크면 threshold를 그만큼 나눠 완화한다 (이번 호출에만 적용,
+                       DB나 다른 호출에는 전혀 영향 없음)
 
     Returns
     -------
     scored   : 점수순 정렬된 통과 후보 (soft_score, score_detail 포함)
     excluded : threshold 초과로 제외된 후보
     """
-    rules = load_soft_rules(industry, db_path)
+    rules = load_soft_rules(industry, db_path, run_id)
     if not rules:
         print(f"  [soft_filter] '{industry}' 룰 없음 — 점수 없이 반환")
         return candidates, []
+
+    if relax_multiplier != 1.0:
+        rules = [
+            {**r, "threshold": (r["threshold"] / relax_multiplier) if r["threshold"] else None}
+            for r in rules
+        ]
 
     total_weight = sum(r["weight"] for r in rules)
     if abs(total_weight - 1.0) > 0.01:

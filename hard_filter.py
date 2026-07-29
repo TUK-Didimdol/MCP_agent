@@ -8,13 +8,14 @@ import json
 import sqlite3
 
 from config import DB_PATH
+from run_overrides import apply_overrides
 
 
 # ════════════════════════════════════════════════════════════
 # 1. filter_rules에서 hard 룰 로드
 # ════════════════════════════════════════════════════════════
-def load_hard_rules(industry: str, db_path: str = DB_PATH) -> list[dict]:
-    """해당 업종의 Hard Filter 룰을 DB에서 읽어온다."""
+def load_hard_rules(industry: str, db_path: str = DB_PATH, run_id: str | None = None) -> list[dict]:
+    """해당 업종의 Hard Filter 룰을 DB에서 읽어온다. run_id가 있으면 이번 분석의 임시 조정을 반영한다."""
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""
@@ -36,6 +37,8 @@ def load_hard_rules(industry: str, db_path: str = DB_PATH) -> list[dict]:
             "value":       val,
             "description": r["description"],
         })
+    if run_id:
+        rules = apply_overrides(rules, run_id)
     return rules
 
 
@@ -46,12 +49,13 @@ def apply_hard_filter(
     candidates: list[dict],
     industry:   str,
     db_path:    str = DB_PATH,
+    run_id:     str | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """
     Hard Filter를 적용한다. DB의 filter_type='hard' 룰을 읽어 즉시 탈락 처리.
     반환: (통과 목록, 탈락 목록)
     """
-    rules = load_hard_rules(industry, db_path)
+    rules = load_hard_rules(industry, db_path, run_id)
     if not rules:
         return candidates, []
 

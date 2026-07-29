@@ -15,6 +15,7 @@ from db_setup import init_db, seed_filter_rules
 from utils import gemini_with_retry as _gemini_with_retry
 from ranker import rank_candidates
 from notifier import notify
+from run_overrides import clear_overrides
 from tools import TOOL_DECLARATIONS, TOOL_REGISTRY
 
 
@@ -109,114 +110,119 @@ TOP 3 추천 (행정동 단위, 점수 내림차순):
 def run_agent(query: str) -> str:
     query  = validate_query(query)
     run_id = str(uuid.uuid4())[:8]
-    print(f"\n{'═'*DISPLAY_WIDTH}")
-    print(f"  MFC 입지 최적화 에이전트  (run_id={run_id})")
-    print(f"  쿼리: {query}")
-    print(f"{'═'*DISPLAY_WIDTH}\n")
+    try:
+        print(f"\n{'═'*DISPLAY_WIDTH}")
+        print(f"  MFC 입지 최적화 에이전트  (run_id={run_id})")
+        print(f"  쿼리: {query}")
+        print(f"{'═'*DISPLAY_WIDTH}\n")
 
-    conn = init_db()
-    if conn.execute("SELECT COUNT(*) FROM filter_rules").fetchone()[0] == 0:
-        seed_filter_rules(conn)
-    conn.close()
+        conn = init_db()
+        if conn.execute("SELECT COUNT(*) FROM filter_rules").fetchone()[0] == 0:
+            seed_filter_rules(conn)
+        conn.close()
 
-    messages = [types.Content(role="user", parts=[types.Part(text=query)])]
-    config = types.GenerateContentConfig(
-        system_instruction=SYSTEM_PROMPT,
-        tools=[types.Tool(function_declarations=TOOL_DECLARATIONS)],
-        temperature=0.2,
-    )
-    final_text   = ""
-    tool_history = []
-    last_top10   = []
-    step         = 0
-
-    while step < MAX_STEPS:
-        step += 1
-        print(f"\n  [Step {step}] Gemini 판단 중...")
-
-        response = _gemini_with_retry(
-            client.models.generate_content,
-            model=GEMINI_MODEL,
-            contents=messages,
-            config=config,
+        messages = [types.Content(role="user", parts=[types.Part(text=query)])]
+        config = types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            tools=[types.Tool(function_declarations=TOOL_DECLARATIONS)],
+            temperature=0.2,
         )
-        content = response.candidates[0].content
-        messages.append(types.Content(role="model", parts=content.parts))
+        final_text   = ""
+        tool_history = []
+        last_top10   = []
+        step         = 0
 
-        thought_parts = [p.text for p in content.parts
-                         if hasattr(p, "text") and p.text and p.text.strip()
-                         and getattr(p, "thought", False)]
-        answer_parts  = [p.text for p in content.parts
-                         if hasattr(p, "text") and p.text and p.text.strip()
-                         and not getattr(p, "thought", False)]
+        while step < MAX_STEPS:
+            step += 1
+            print(f"\n  [Step {step}] Gemini 판단 중...")
 
-        if thought_parts:
-            thought = " ".join(thought_parts).strip()
-            print(f"  Thought: {thought[:150]}" + ("..." if len(thought) > 150 else ""))
+            response = _gemini_with_retry(
+                client.models.generate_content,
+                model=GEMINI_MODEL,
+                contents=messages,
+                config=config,
+            )
+            content = response.candidates[0].content
+            messages.append(types.Content(role="model", parts=content.parts))
 
-        tool_calls = [p for p in content.parts
-                      if hasattr(p, "function_call") and p.function_call
-                      and p.function_call.name]
+            thought_parts = [p.text for p in content.parts
+                             if hasattr(p, "text") and p.text and p.text.strip()
+                             and getattr(p, "thought", False)]
+            answer_parts  = [p.text for p in content.parts
+                             if hasattr(p, "text") and p.text and p.text.strip()
+                             and not getattr(p, "thought", False)]
 
-        if not tool_calls:
-            final_text = "\n".join(answer_parts).strip()
-            if not final_text and thought_parts:
-                print("  (thinking-only 응답 — 모델에 계속 진행 요청)")
-                messages.append(types.Content(
-                    role="user",
-                    parts=[types.Part(text="계속 진행해서 collect_and_filter를 호출하고 최종 결과를 한국어로 정리해주세요.")],
-                ))
-                continue
-            print(f"\n  [완료 — {step}스텝]\n")
-            break
+            if thought_parts:
+                thought = " ".join(thought_parts).strip()
+                print(f"  Thought: {thought[:150]}" + ("..." if len(thought) > 150 else ""))
 
-        tool_results = []
-        for part in tool_calls:
-            fc     = part.function_call
-            t_name = fc.name
-            t_args = dict(fc.args)
-            tool_history.append(t_name)
+            tool_calls = [p for p in content.parts
+                          if hasattr(p, "function_call") and p.function_call
+                          and p.function_call.name]
 
-            print(f"  Action: {t_name}("
-                  + ", ".join(f"{k}={v}" for k, v in t_args.items()
-                              if k not in ("locations", "adjustments"))
-                  + ")")
+            if not tool_calls:
+                final_text = "\n".join(answer_parts).strip()
+                if not final_text and thought_parts:
+                    print("  (thinking-only 응답 — 모델에 계속 진행 요청)")
+                    messages.append(types.Content(
+                        role="user",
+                        parts=[types.Part(text="계속 진행해서 collect_and_filter를 호출하고 최종 결과를 한국어로 정리해주세요.")],
+                    ))
+                    continue
+                print(f"\n  [완료 — {step}스텝]\n")
+                break
 
-            handler  = TOOL_REGISTRY.get(t_name)
-            t_result = handler(t_args, run_id) if handler else json.dumps({"error": f"알 수 없는 툴: {t_name}"})
+            tool_results = []
+            for part in tool_calls:
+                fc     = part.function_call
+                t_name = fc.name
+                t_args = dict(fc.args)
+                tool_history.append(t_name)
 
-            try:
-                parsed = json.loads(t_result)
-                if t_name == "collect_and_filter" and parsed.get("top10"):
-                    last_top10 = parsed["top10"]
-                if parsed.get("need_retry"):
-                    print("  ⚠  통과 후보 없음 — 재시도 전략 결정 중...")
-            except Exception:
-                pass
+                print(f"  Action: {t_name}("
+                      + ", ".join(f"{k}={v}" for k, v in t_args.items()
+                                  if k not in ("locations", "adjustments"))
+                      + ")")
 
-            tool_results.append(
-                types.Part(
-                    function_response=types.FunctionResponse(
-                        name=t_name,
-                        response={"result": t_result},
+                handler  = TOOL_REGISTRY.get(t_name)
+                t_result = handler(t_args, run_id) if handler else json.dumps({"error": f"알 수 없는 툴: {t_name}"})
+
+                try:
+                    parsed = json.loads(t_result)
+                    if t_name == "collect_and_filter" and parsed.get("top10"):
+                        last_top10 = parsed["top10"]
+                    if parsed.get("need_retry"):
+                        print("  ⚠  통과 후보 없음 — 재시도 전략 결정 중...")
+                except Exception:
+                    pass
+
+                tool_results.append(
+                    types.Part(
+                        function_response=types.FunctionResponse(
+                            name=t_name,
+                            response={"result": t_result},
+                        )
                     )
                 )
-            )
 
-        messages.append(types.Content(role="user", parts=tool_results))
+            messages.append(types.Content(role="user", parts=tool_results))
 
-    else:
-        final_text = "최대 스텝 초과."
-        print(f"  ⚠  MAX_STEPS({MAX_STEPS}) 도달")
+        else:
+            final_text = "최대 스텝 초과."
+            print(f"  ⚠  MAX_STEPS({MAX_STEPS}) 도달")
 
-    rank_result = rank_candidates(last_top10, "MFC") if last_top10 else {"top3": []}
-    notify(rank_result, run_id)
+        rank_result = rank_candidates(last_top10, "MFC") if last_top10 else {"top3": []}
+        notify(rank_result, run_id)
 
-    print(f"\n{'─'*DISPLAY_WIDTH}")
-    print(f"  run_id={run_id}  |  {step}스텝")
-    print(f"  툴 이력: {' → '.join(tool_history) or '없음'}")
-    print(f"{'═'*DISPLAY_WIDTH}\n")
-    return final_text
+        print(f"\n{'─'*DISPLAY_WIDTH}")
+        print(f"  run_id={run_id}  |  {step}스텝")
+        print(f"  툴 이력: {' → '.join(tool_history) or '없음'}")
+        print(f"{'═'*DISPLAY_WIDTH}\n")
+        return final_text
+    finally:
+        # 이번 분석에서 adjust_filter_rules로 저장된 임시 오버라이드는
+        # 성공/실패와 무관하게 항상 정리해 메모리 누수를 방지한다.
+        clear_overrides(run_id)
 
 
 # ════════════════════════════════════════════════════════════

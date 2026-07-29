@@ -102,7 +102,9 @@ def collect_and_filter(args: dict, run_id: str) -> str:
                     prefix = " ".join(addr.split()[:4])
                     matched = df[df["대지위치"].str.startswith(prefix, na=False)]
                 if not matched.empty:
-                    row = matched.iloc[0]
+                    # 한 지번에 여러 건물(동)이 등록된 경우 연면적이 가장 큰 건물을 결정적으로 선택
+                    # (search_buildings의 선택 기준과 동일하게 유지 — 호출 순서에 따라 결과가 바뀌지 않도록)
+                    row = matched.nlargest(1, "연면적").iloc[0]
                     if not loc.get("usage"):
                         loc["usage"] = str(row.get("주용도코드명", ""))
                     if loc.get("basement_floors") is None:
@@ -134,7 +136,7 @@ def collect_and_filter(args: dict, run_id: str) -> str:
         ]
         print(f"    └ 임대료 하드컷: {before - len(candidates)}개 제외")
 
-    candidates, hard_excluded = apply_hard_filter(candidates, industry)
+    candidates, hard_excluded = apply_hard_filter(candidates, industry, run_id=run_id)
     if not candidates:
         return json.dumps({
             "run_id": run_id, "total": 0,
@@ -144,31 +146,12 @@ def collect_and_filter(args: dict, run_id: str) -> str:
                                  for r in hard_excluded[:3]],
         })
 
-    original_thresholds = {}
-    if relax:
-        conn = sqlite3.connect(DB_PATH)
-        rows = conn.execute(
-            "SELECT id, threshold FROM filter_rules WHERE industry=? AND filter_type='soft' AND threshold IS NOT NULL",
-            (industry,),
-        ).fetchall()
-        original_thresholds = {row[0]: row[1] for row in rows}
-        for rid, thr in original_thresholds.items():
-            conn.execute(
-                "UPDATE filter_rules SET threshold=? WHERE id=?",
-                (thr / RELAX_MULTIPLIER, rid),
-            )
-        conn.commit()
-        conn.close()
-
-    try:
-        scored, excluded = apply_soft_filter(candidates, industry) if candidates else ([], [])
-    finally:
-        if relax and original_thresholds:
-            conn = sqlite3.connect(DB_PATH)
-            for rid, thr in original_thresholds.items():
-                conn.execute("UPDATE filter_rules SET threshold=? WHERE id=?", (thr, rid))
-            conn.commit()
-            conn.close()
+    # relax_threshold는 이번 호출 한 번만 완화하는 옵션이므로 DB나 run_overrides에
+    # 기록하지 않고, apply_soft_filter의 relax_multiplier 인자로 그때그때만 적용한다.
+    scored, excluded = apply_soft_filter(
+        candidates, industry, run_id=run_id,
+        relax_multiplier=RELAX_MULTIPLIER if relax else 1.0,
+    ) if candidates else ([], [])
 
     result = {
         "run_id":        run_id,

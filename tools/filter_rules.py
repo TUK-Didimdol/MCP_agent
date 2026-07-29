@@ -2,6 +2,7 @@ import json
 import sqlite3
 
 from config import DB_PATH
+from run_overrides import set_override, apply_overrides
 
 DECLARATIONS = [
     {
@@ -18,9 +19,10 @@ DECLARATIONS = [
     {
         "name": "adjust_filter_rules",
         "description": (
-            "사용자 요청에 따라 filter_rules를 동적으로 수정한다. "
+            "사용자 요청에 따라 filter_rules를 동적으로 조정한다. "
             "'연면적 500㎡ 이상', '임대료 120% 이하', '수요 밀도 최우선' 같은 "
-            "조건을 파싱해서 해당 룰의 value·threshold·weight를 변경한다."
+            "조건을 파싱해서 해당 룰의 value·threshold·weight를 조정한다. "
+            "이 조정은 이번 분석(run_id)에만 적용되며 DB나 다른 분석에는 영향을 주지 않는다."
         ),
         "parameters": {
             "type": "object",
@@ -60,69 +62,45 @@ def load_filter_rules(args: dict, run_id: str) -> str:
     if not rows:
         return json.dumps({"error": f"'{industry}' 룰 없음. db_setup.py 실행 필요."})
     rules = [dict(r) for r in rows]
+    rules = apply_overrides(rules, run_id)   # 이번 분석에서 이미 조정된 값이 있으면 반영
     print(f"    └ {len(rules)}개 룰 로드")
     return json.dumps({"industry": industry, "rules": rules}, ensure_ascii=False)
 
 
-def _renormalize_soft_weights(conn: sqlite3.Connection, industry: str) -> None:
-    """
-    soft filter 가중치 합계가 1.0이 되도록 비례 재조정한다.
-    가중치 합이 1.0을 벗어나면 apply_soft_filter의 만점(100점) 가정이 깨져
-    (예: 합 1.15 → 최대 115점) Soft Score가 100점을 초과하는 버그가 생긴다.
-    """
-    rows = conn.execute(
-        "SELECT id, weight FROM filter_rules WHERE industry=? AND filter_type='soft'",
-        (industry,),
-    ).fetchall()
-    total = sum((r["weight"] if isinstance(r, sqlite3.Row) else r[1]) or 0 for r in rows)
-    if total <= 0 or abs(total - 1.0) < 1e-9:
-        return
-    for r in rows:
-        rid    = r["id"] if isinstance(r, sqlite3.Row) else r[0]
-        weight = r["weight"] if isinstance(r, sqlite3.Row) else r[1]
-        conn.execute(
-            "UPDATE filter_rules SET weight=? WHERE id=?",
-            (round((weight or 0) / total, 4), rid),
-        )
-    print(f"    └ soft filter 가중치 재정규화: 합계 {total:.3f} → 1.0 (상대 비율은 유지)")
-
-
 def adjust_filter_rules(args: dict, run_id: str) -> str:
+    """
+    filter_rules를 DB에 직접 쓰지 않고 run_overrides에 저장한다.
+    조정은 이번 run_id 안에서만 유효하며, 분석이 끝나면 자동으로 사라져
+    다른 사용자·다음 분석에 영향을 주지 않는다.
+    """
     industry    = args["industry"]
     adjustments = args["adjustments"]
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-
-    original = [dict(r) for r in conn.execute(
+    base_rows = [dict(r) for r in conn.execute(
         "SELECT * FROM filter_rules WHERE industry = ?", (industry,)
     ).fetchall()]
+    conn.close()
+
+    original = apply_overrides(base_rows, run_id)   # 이번 조정 전, 이번 분석의 현재 유효 상태
 
     applied = []
-    weight_changed = False
     for adj in adjustments:
-        field      = adj["field"]
-        sets, vals = [], []
-        if adj.get("new_value") is not None:
-            sets.append("value = ?");     vals.append(str(adj["new_value"]))
-        if adj.get("new_threshold") is not None:
-            sets.append("threshold = ?"); vals.append(adj["new_threshold"])
-        if adj.get("new_weight") is not None:
-            sets.append("weight = ?");    vals.append(adj["new_weight"])
-            weight_changed = True
-        if sets:
-            conn.execute(
-                f"UPDATE filter_rules SET {', '.join(sets)} WHERE industry=? AND field=?",
-                vals + [industry, field],
-            )
-            applied.append({"field": field, "reason": adj.get("reason", "")})
-            print(f"    └ filter_rules 수정: {field} → {adj}")
+        field         = adj["field"]
+        new_value     = adj.get("new_value")
+        new_threshold = adj.get("new_threshold")
+        new_weight    = adj.get("new_weight")
+        if new_value is None and new_threshold is None and new_weight is None:
+            continue
+        set_override(run_id, field,
+                      new_value=new_value, new_threshold=new_threshold, new_weight=new_weight)
+        applied.append({"field": field, "reason": adj.get("reason", "")})
+        print(f"    └ [run={run_id}] filter_rules 임시 조정: {field} → {adj} "
+              f"(이번 분석에만 적용, DB는 변경 안 됨)")
 
-    if weight_changed:
-        _renormalize_soft_weights(conn, industry)
+    modified = apply_overrides(base_rows, run_id)   # 조정 반영된 이번 분석의 유효 상태
 
-    modified = [dict(r) for r in conn.execute(
-        "SELECT * FROM filter_rules WHERE industry = ?", (industry,)
-    ).fetchall()]
+    conn = sqlite3.connect(DB_PATH)
     conn.execute("""
         INSERT INTO filter_rules_snapshot (run_id, industry, original, modified, reason)
         VALUES (?, ?, ?, ?, ?)
@@ -133,6 +111,7 @@ def adjust_filter_rules(args: dict, run_id: str) -> str:
     conn.commit()
     conn.close()
     return json.dumps(
-        {"status": "수정 완료", "applied": applied, "message": f"{len(applied)}개 룰 업데이트됨"},
+        {"status": "조정 완료 (이번 분석에만 적용)", "applied": applied,
+         "message": f"{len(applied)}개 룰이 이번 분석에서만 조정됨"},
         ensure_ascii=False,
     )

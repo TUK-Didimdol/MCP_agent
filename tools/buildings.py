@@ -1,12 +1,14 @@
 import json
 import re
 import sqlite3
+import time
 
 import pandas as pd
 
 from config import (
     BUILDINGS_FILE, DB_PATH,
     DEFAULT_MIN_FLOOR_AREA, BUILDING_SAMPLE_LIMIT, BUILDING_CANDIDATE_LIMIT,
+    CSV_CACHE_TTL_SECONDS,
 )
 from collector import MFC_BLOCKED_USAGE, load_rent
 
@@ -69,11 +71,16 @@ DECLARATIONS = [
 ]
 
 _buildings_df = None
+_buildings_df_loaded_at: float = 0.0
 
 
 def _load_buildings(filepath: str = BUILDINGS_FILE) -> pd.DataFrame:
-    global _buildings_df
-    if _buildings_df is not None:
+    """
+    건축물대장 CSV를 로드해서 모듈 캐시에 저장한다.
+    캐시는 CSV_CACHE_TTL_SECONDS가 지나면 만료되어 파일을 다시 읽는다.
+    """
+    global _buildings_df, _buildings_df_loaded_at
+    if _buildings_df is not None and (time.time() - _buildings_df_loaded_at) < CSV_CACHE_TTL_SECONDS:
         return _buildings_df
 
     base_cols = ["대지위치", "시군구코드명", "법정동코드명",
@@ -110,6 +117,7 @@ def _load_buildings(filepath: str = BUILDINGS_FILE) -> pd.DataFrame:
             "대지위치", "시군구코드명", "법정동코드명",
             "연면적", "지상층수", "지하층수", "주용도코드명", "build_year",
         ])
+    _buildings_df_loaded_at = time.time()
     return _buildings_df
 
 

@@ -106,6 +106,13 @@ def init_db():
         except Exception:
             pass
 
+    # building_candidates는 run_id마다 계속 쌓이기만 하고 삭제되지 않으므로
+    # 오래된 행(7일 초과)은 매 init_db 호출 시 정리해 무한 누적을 방지한다.
+    cur.execute("""
+        DELETE FROM building_candidates
+        WHERE fetched_at < datetime('now', 'localtime', '-7 days')
+    """)
+
     # ── 5. filter_rules_snapshot ──────────────────────────
     cur.execute("""
     CREATE TABLE IF NOT EXISTS filter_rules_snapshot (

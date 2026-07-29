@@ -9,6 +9,7 @@ collector.py — 데이터 수집 모듈
 import os
 import re
 import sqlite3
+import time
 import uuid
 import concurrent.futures
 import requests
@@ -18,6 +19,7 @@ from config import (
     DB_PATH, KAKAO_GEOCODE_URL,
     POPULATION_FILE, RENT_FILE,
     GEOCODE_MAX_WORKERS, AREA_TO_DISTRICT, DISTRICT_CENTER,
+    CSV_CACHE_TTL_SECONDS,
 )
 from utils import read_csv_with_encoding_fallback
 
@@ -129,14 +131,16 @@ def get_zone_type(lat: float, lng: float, usage: str = "") -> str:
 # 3. 생활인구 로드 (서울 열린데이터광장 파일)
 # ════════════════════════════════════════════════════════════
 _pop_df: pd.DataFrame | None = None
+_pop_df_loaded_at: float = 0.0
 
 def load_population(filepath: str = POPULATION_FILE):
     """
     행정동별 인구 파일을 로드해서 모듈 캐시에 저장한다.
     한글 컬럼명(행정안전부 원본)을 자동으로 영문으로 변환한다.
+    캐시는 CSV_CACHE_TTL_SECONDS가 지나면 만료되어 파일을 다시 읽는다.
     """
-    global _pop_df
-    if _pop_df is not None:
+    global _pop_df, _pop_df_loaded_at
+    if _pop_df is not None and (time.time() - _pop_df_loaded_at) < CSV_CACHE_TTL_SECONDS:
         return _pop_df
     try:
         _pop_df = read_csv_with_encoding_fallback(filepath, label="population", dtype=str)
@@ -187,6 +191,7 @@ def load_population(filepath: str = POPULATION_FILE):
             "elder_pop":  [780, 1200, 950],
             "worker_pop": [2300, 4800, 3100],
         })
+    _pop_df_loaded_at = time.time()
     return _pop_df
 
 def get_population(adm_dong: str, industry: str) -> dict:
@@ -230,14 +235,16 @@ def get_population(adm_dong: str, industry: str) -> dict:
 # 4. 임대료 비율 로드 (파일)
 # ════════════════════════════════════════════════════════════
 _rent_df: pd.DataFrame | None = None
+_rent_df_loaded_at: float = 0.0
 
 def load_rent(filepath: str = RENT_FILE):
     """
     임대료 파일 로드.
     한국부동산원 원본(한글 컬럼, 천원/㎡)을 자동으로 변환한다.
+    캐시는 CSV_CACHE_TTL_SECONDS가 지나면 만료되어 파일을 다시 읽는다.
     """
-    global _rent_df
-    if _rent_df is not None:
+    global _rent_df, _rent_df_loaded_at
+    if _rent_df is not None and (time.time() - _rent_df_loaded_at) < CSV_CACHE_TTL_SECONDS:
         return _rent_df
 
     try:
@@ -305,6 +312,7 @@ def load_rent(filepath: str = RENT_FILE):
             "district":        ["강남구", "마포구", "중구"],
             "avg_rent_per_sqm":[85000,   55000,   70000],
         })
+    _rent_df_loaded_at = time.time()
     return _rent_df
 
 def get_rent_ratio(district: str, actual_rent: float) -> float:
