@@ -1,0 +1,132 @@
+"""
+api.py — FastAPI 웹 레이어
+
+run_agent()는 Gemini ReAct 루프 때문에 짧으면 10초, 길면 1분 넘게 걸리는
+블로킹 함수다. 요청-응답 안에서 그대로 기다리게 하면 여러 사용자가 동시에
+쓸 때 서버가 막힐 수 있으므로, 접수 즉시 run_id를 반환하고 백그라운드
+스레드에서 실행한 뒤 폴링으로 결과를 확인하는 방식을 쓴다.
+
+실행:
+    uvicorn api:app --reload
+"""
+
+import json
+import threading
+import time
+import uuid
+from collections import defaultdict
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+from agent import run_agent, validate_query, QueryValidationError
+from tools.web import get_rejection_log
+
+app = FastAPI(title="MFC 입지 최적화 에이전트 API")
+
+# 프론트엔드 도메인이 정해지면 allow_origins를 그 도메인으로 좁힌다.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ════════════════════════════════════════════════════════════
+# 요청/응답 모델
+# ════════════════════════════════════════════════════════════
+class AnalyzeRequest(BaseModel):
+    query: str
+
+
+class AnalyzeAcceptedResponse(BaseModel):
+    run_id: str
+    status: str = "processing"
+
+
+# ════════════════════════════════════════════════════════════
+# 작업 상태 저장소
+# run_overrides.py와 동일한 패턴: 프로세스 메모리 dict + Lock.
+# 여러 프로세스/인스턴스로 늘어나면 Redis 등으로 옮길 것.
+# ════════════════════════════════════════════════════════════
+_jobs: dict[str, dict] = {}
+_jobs_lock = threading.Lock()
+
+
+def _set_job(run_id: str, **fields) -> None:
+    with _jobs_lock:
+        _jobs.setdefault(run_id, {})
+        _jobs[run_id].update(fields)
+
+
+def _get_job(run_id: str) -> dict | None:
+    with _jobs_lock:
+        job = _jobs.get(run_id)
+        return dict(job) if job is not None else None
+
+
+def _run_in_background(query: str, run_id: str) -> None:
+    try:
+        result = run_agent(query, run_id=run_id)
+        _set_job(run_id, status="done", result=result)
+    except QueryValidationError as e:
+        _set_job(run_id, status="error", error=str(e))
+    except Exception as e:
+        print(f"  [api] run_id={run_id} 처리 중 오류: {e}")
+        _set_job(run_id, status="error", error="분석 중 오류가 발생했습니다.")
+
+
+# ════════════════════════════════════════════════════════════
+# IP당 분당 요청 수 제한 (Gemini/Tavily 비용 보호)
+# ════════════════════════════════════════════════════════════
+_RATE_LIMIT_PER_MINUTE = 10
+_rate_lock = threading.Lock()
+_rate_log: dict[str, list[float]] = defaultdict(list)
+
+
+def _check_rate_limit(client_ip: str) -> bool:
+    now = time.time()
+    with _rate_lock:
+        recent = [t for t in _rate_log[client_ip] if now - t < 60]
+        recent.append(now)
+        _rate_log[client_ip] = recent
+        return len(recent) <= _RATE_LIMIT_PER_MINUTE
+
+
+# ════════════════════════════════════════════════════════════
+# 엔드포인트
+# ════════════════════════════════════════════════════════════
+@app.post("/analyze", response_model=AnalyzeAcceptedResponse, status_code=202)
+def analyze(req: AnalyzeRequest, request: Request):
+    if not _check_rate_limit(request.client.host):
+        raise HTTPException(status_code=429, detail="요청이 너무 많습니다. 잠시 후 다시 시도해주세요.")
+
+    try:
+        query = validate_query(req.query)
+    except QueryValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    run_id = str(uuid.uuid4())[:8]
+    _set_job(run_id, status="processing")
+    threading.Thread(target=_run_in_background, args=(query, run_id), daemon=True).start()
+    return AnalyzeAcceptedResponse(run_id=run_id)
+
+
+@app.get("/analyze/{run_id}")
+def get_analysis(run_id: str):
+    job = _get_job(run_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="존재하지 않는 run_id입니다.")
+    return job
+
+
+@app.get("/analyze/{run_id}/rejections")
+def get_rejections(run_id: str):
+    return json.loads(get_rejection_log({"run_id": run_id}, run_id))
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}

@@ -2,6 +2,15 @@
 agent.py — MFC 입지 최적화 에이전트 (ReAct + 동적 filter_rules + 실제 웹 검색)
 """
 
+import sys
+
+# Windows 콘솔/서버 프로세스 기본 인코딩(cp949)에서는 print()의 박스 문자(═, ▸, ✓ 등)가
+# UnicodeEncodeError를 일으킨다. PYTHONUTF8=1을 매번 수동으로 설정하지 않아도 되도록
+# 이 모듈이 임포트되는 시점(CLI든 API든)에 표준출력 인코딩을 강제로 맞춘다.
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 import json
 import os
 import uuid
@@ -105,9 +114,14 @@ TOP 3 추천 (행정동 단위, 점수 내림차순):
 # ════════════════════════════════════════════════════════════
 # 에이전트 실행
 # ════════════════════════════════════════════════════════════
-def run_agent(query: str) -> str:
+def run_agent(query: str, run_id: str | None = None) -> str:
+    """
+    query : 사용자 질의
+    run_id: 외부(API 등)에서 이미 발급한 run_id를 그대로 쓰고 싶을 때 지정.
+            생략하면 새로 생성한다 (CLI 기본 동작).
+    """
     query  = validate_query(query)
-    run_id = str(uuid.uuid4())[:8]
+    run_id = run_id or str(uuid.uuid4())[:8]
     try:
         print(f"\n{'═'*DISPLAY_WIDTH}")
         print(f"  MFC 입지 최적화 에이전트  (run_id={run_id})")
