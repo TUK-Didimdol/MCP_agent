@@ -33,6 +33,7 @@ DEFAULT_MIN_FLOOR_AREA   = 330   # 기본 최소 연면적 (㎡)
 RELAX_MULTIPLIER         = 1.2   # soft threshold 완화 배수
 GEOCODE_MAX_WORKERS      = 6     # 지오코딩 동시 요청 수 (Kakao rate limit 고려)
 CSV_CACHE_TTL_SECONDS    = 3600  # 인구·임대료·건물대장 CSV 캐시 유효시간 (초). 만료 시 파일 재로드
+GEOCODE_CACHE_TTL_DAYS   = 30    # 지오코딩 결과 캐시 유효기간 (일). 건물 주소는 거의 안 바뀌므로 길게 설정
 
 # ── Gemini 재시도 ────────────────────────────────────────────
 GEMINI_MAX_RETRIES  = 4     # 최대 재시도 횟수

@@ -1,7 +1,7 @@
 import sqlite3
 import json
 
-from config import DB_PATH
+from config import DB_PATH, GEOCODE_CACHE_TTL_DAYS
 
 def init_db():
     conn = sqlite3.connect(DB_PATH)
@@ -148,9 +148,26 @@ def init_db():
     )
     """)
 
+    # ── 8. geocode_cache ─────────────────────────────────────
+    # 같은 주소를 반복 조회할 때마다 Kakao API를 다시 호출하지 않도록 캐싱한다.
+    # 실제 Kakao 응답만 캐싱하고(구 중심 좌표 근사값은 캐싱 안 함),
+    # GEOCODE_CACHE_TTL_DAYS 지나면 만료시켜 다시 조회하게 한다.
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS geocode_cache (
+        address    TEXT    PRIMARY KEY,
+        lat        REAL    NOT NULL,
+        lng        REAL    NOT NULL,
+        cached_at  TEXT    DEFAULT (datetime('now','localtime'))
+    )
+    """)
+    cur.execute(f"""
+        DELETE FROM geocode_cache
+        WHERE cached_at < datetime('now', 'localtime', '-{GEOCODE_CACHE_TTL_DAYS} days')
+    """)
+
     conn.commit()
     seed_districts(conn)
-    print("✓ 테이블 생성 완료 (7개)")
+    print("✓ 테이블 생성 완료 (8개)")
     return conn
 
 

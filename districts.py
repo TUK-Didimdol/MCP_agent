@@ -7,16 +7,29 @@ districts.py — 자치구 지리 데이터 조회 (인접구·BBOX·상권→�
 """
 
 import json
+import re
 import sqlite3
 
 from config import DB_PATH
+
+_DISTRICT_SUFFIX = re.compile(r"([가-힣]+구)")
+
+
+def _normalize(district: str) -> str:
+    """
+    "서울특별시 강남구"처럼 시도명이 붙어있어도 "강남구"만 추출한다.
+    호출부마다 district 문자열 형식(건축물대장 원본 vs 짧은 구명)이 달라서
+    DB 조회 전에 항상 정규화한다.
+    """
+    match = _DISTRICT_SUFFIX.search(district)
+    return match.group(1) if match else district
 
 
 def get_bbox(district: str, db_path: str = DB_PATH) -> str | None:
     """자치구의 WGS84 바운딩박스 문자열을 반환한다 ("lng1,lat1,lng2,lat2")."""
     conn = sqlite3.connect(db_path)
     row = conn.execute(
-        "SELECT bbox FROM districts WHERE district = ?", (district,)
+        "SELECT bbox FROM districts WHERE district = ?", (_normalize(district),)
     ).fetchone()
     conn.close()
     return row[0] if row else None
@@ -35,7 +48,7 @@ def get_adjacent_districts(district: str, db_path: str = DB_PATH) -> list[str]:
     """인접 자치구 목록을 반환한다. 없으면 빈 리스트."""
     conn = sqlite3.connect(db_path)
     row = conn.execute(
-        "SELECT adjacent FROM districts WHERE district = ?", (district,)
+        "SELECT adjacent FROM districts WHERE district = ?", (_normalize(district),)
     ).fetchone()
     conn.close()
     return json.loads(row[0]) if row else []

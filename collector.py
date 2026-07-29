@@ -34,16 +34,55 @@ INDUSTRY_CONFIG = {
 # ════════════════════════════════════════════════════════════
 # 1. 주소 → 좌표 변환 (Kakao Local API)
 # ════════════════════════════════════════════════════════════
+class GeocodeRateLimitError(Exception):
+    """Kakao API 일일 호출 한도 초과 (code=-10). 재시도해도 무조건 같은 오류가 나므로
+    상위에서 이 예외를 잡아 남은 재시도를 생략하고 곧바로 폴백해야 한다."""
+    pass
+
+
+def _get_cached_geocode(address: str, db_path: str = DB_PATH) -> tuple[float, float] | None:
+    conn = sqlite3.connect(db_path)
+    row = conn.execute(
+        "SELECT lat, lng FROM geocode_cache WHERE address = ?", (address,)
+    ).fetchone()
+    conn.close()
+    return (row[0], row[1]) if row else None
+
+
+def _save_geocode_cache(address: str, coords: tuple[float, float], db_path: str = DB_PATH) -> None:
+    lat, lng = coords
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "INSERT OR REPLACE INTO geocode_cache (address, lat, lng, cached_at) "
+        "VALUES (?, ?, ?, datetime('now','localtime'))",
+        (address, lat, lng),
+    )
+    conn.commit()
+    conn.close()
+
+
 def geocode(address: str) -> tuple[float, float] | None:
-    """지번/도로명 주소를 (lat, lng)로 변환. Kakao Local API 사용."""
+    """
+    지번/도로명 주소를 (lat, lng)로 변환. Kakao Local API 사용.
+    API 일일 한도 초과 시 GeocodeRateLimitError를 발생시킨다.
+    """
     headers = {"Authorization": f"KakaoAK {KAKAO_KEY}"}
     params  = {"query": address, "size": 1}
     try:
         res = requests.get(KAKAO_GEOCODE_URL, params=params, headers=headers, timeout=10)
+        if res.status_code == 400:
+            try:
+                body = res.json()
+            except ValueError:
+                body = {}
+            if body.get("code") == -10:
+                raise GeocodeRateLimitError(body.get("message", "API limit has been exceeded."))
         res.raise_for_status()
         docs = res.json().get("documents", [])
         if docs:
             return float(docs[0]["y"]), float(docs[0]["x"])
+    except GeocodeRateLimitError:
+        raise
     except Exception as e:
         print(f"  [geocode] 오류: {e}")
     return None
@@ -52,38 +91,48 @@ def geocode(address: str) -> tuple[float, float] | None:
 _SIDO_PREFIX = re.compile(r"^서울특별시\s*|^서울시\s*|^서울\s*")
 
 
-def geocode_with_fallback(
-    address: str, district: str = ""
-) -> tuple[float, float] | None:
-    """
-    3단계 폴백으로 주소를 좌표로 변환한다.
-
-    1차: 원본 주소 그대로 Kakao API
-    2차: '서울특별시' 등 시도명 제거 후 재시도
-    3차: 자치구 BBOX 중심 좌표 근사값 사용
-    """
-    # 1차
-    result = geocode(address)
-    if result:
-        return result
-
-    # 2차: 시도명 제거
+def _address_variants(address: str):
+    """Kakao API에 시도할 주소 형태를 순서대로 만들어낸다 (원본 → 시도명 제거)."""
+    yield address
     simplified = _SIDO_PREFIX.sub("", address).strip()
     if simplified != address:
         print(f"  [geocode] 주소 정제 후 재시도: {simplified}")
-        result = geocode(simplified)
-        if result:
-            return result
+        yield simplified
 
-    # 3차: 구 중심 좌표 근사
+
+def _center_fallback(address: str, district: str) -> tuple[float, float] | None:
     center = get_district_center(district) if district else None
     if center:
         lat, lng = center
         print(f"  [geocode] '{address}' → {district} 중심 좌표 근사 (lat={lat:.4f}, lng={lng:.4f})")
         return lat, lng
-
     print(f"  [geocode] '{address}' 최종 실패 — 후보 제외")
     return None
+
+
+def geocode_with_fallback(
+    address: str, district: str = ""
+) -> tuple[float, float] | None:
+    """
+    캐시 → Kakao API(원본 주소 → 시도명 제거) → 자치구 BBOX 중심 좌표 근사 순으로 시도한다.
+    같은 주소를 이미 성공적으로 지오코딩한 적이 있으면 API 호출 없이 캐시를 반환한다.
+    Kakao API 한도 초과가 감지되면 남은 재시도를 생략하고 곧바로 구 중심 좌표로 폴백한다.
+    """
+    cached = _get_cached_geocode(address)
+    if cached:
+        return cached
+
+    for candidate_address in _address_variants(address):
+        try:
+            result = geocode(candidate_address)
+        except GeocodeRateLimitError:
+            print("  [geocode] Kakao API 한도 초과 — 재시도 생략, 구 중심 좌표로 폴백")
+            return _center_fallback(address, district)
+        if result:
+            _save_geocode_cache(address, result)
+            return result
+
+    return _center_fallback(address, district)
 
 
 # ════════════════════════════════════════════════════════════
