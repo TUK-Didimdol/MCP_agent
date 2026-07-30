@@ -72,7 +72,7 @@ npm install
 `frontend/.env.local`:
 
 ```env
-NEXT_PUBLIC_API_URL=http://localhost:8000
+NEXT_PUBLIC_API_URL=http://localhost:8002
 NEXT_PUBLIC_KAKAO_JS_KEY=your_kakao_javascript_key_here
 ```
 
@@ -81,8 +81,8 @@ NEXT_PUBLIC_KAKAO_JS_KEY=your_kakao_javascript_key_here
 백엔드:
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn api:app --host 127.0.0.1 --port 8000 --reload
-```
+.\.venv\Scripts\python.exe -m uvicorn api:app --host 127.0.0.1 --port 8002 --reload
+```    
 
 프론트엔드:
 

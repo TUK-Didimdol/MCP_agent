@@ -32,7 +32,7 @@ export function ProcessingState({ step }: { step?: string }) {
       </div>
       <p className="text-sm font-medium text-[var(--foreground)]">{label}</p>
       <p className="mt-1 text-xs text-[var(--muted)]">
-        경과 시간 {(elapsed / 1000).toFixed(0)}초 · 보통 최대 1분 정도 걸립니다
+        경과 시간 {(elapsed / 1000).toFixed(0)}초 · 보통 1분 정도 소요됩니다
       </p>
     </div>
   );

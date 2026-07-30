@@ -6,14 +6,83 @@ import { useSearchParams } from "next/navigation";
 import { Header } from "../components/Header";
 import { ProcessingState } from "../components/ProcessingState";
 import { useAnalysis } from "../hooks/useAnalysis";
+import type { Candidate } from "../components/CandidateCard";
+
+function average(values: number[]) {
+  if (values.length === 0) return 0;
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+function formatNumber(value: number) {
+  return Math.round(value).toLocaleString();
+}
+
+function buildSummary(top3: Candidate[]) {
+  const top1 = top3[0];
+  const top2 = top3[1];
+  const avgScore = average(top3.map((c) => c.soft_score));
+  const avgPopDensity = average(top3.map((c) => c.pop_density));
+  const avgWorkerRatio = average(top3.map((c) => c.worker_ratio));
+  const maxFloorArea = Math.max(...top3.map((c) => c.floor_area ?? 0));
+  const scoreGap = top1 && top2 ? top1.soft_score - top2.soft_score : null;
+
+  const decision =
+    !top1
+      ? "후보 없음"
+      : top1.soft_score >= 80
+        ? "우선 검토"
+        : top1.soft_score >= 65
+          ? "조건부 검토"
+          : "보완 필요";
+
+  const focus =
+    scoreGap != null && scoreGap < 3
+      ? "상위 후보 간 우열이 작아 현장 조건 비교가 중요합니다."
+      : maxFloorArea >= 1000
+        ? "대형 면적 후보를 확보할 가능성이 있습니다."
+        : avgWorkerRatio >= 0.3
+          ? "직장인 수요 기반의 즉시배송 거점성이 강합니다."
+          : "생활권 수요와 접근성 확인이 우선입니다.";
+
+  return {
+    top1,
+    avgScore,
+    avgPopDensity,
+    avgWorkerRatio,
+    maxFloorArea,
+    decision,
+    focus,
+  };
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2">
+      <p className="text-[11px] text-[var(--muted)]">{label}</p>
+      <p className="mt-0.5 text-sm font-semibold text-[var(--foreground)]">{value}</p>
+    </div>
+  );
+}
 
 function DistrictColumn({ district, runId }: { district: string; runId: string | null }) {
   const analysis = useAnalysis(runId);
-  const top1 = analysis.top3[0];
+  const summary = buildSummary(analysis.top3);
 
   return (
     <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-      <p className="text-base font-semibold text-[var(--foreground)] mb-3">{district}</p>
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <div>
+          <p className="text-base font-semibold text-[var(--foreground)]">{district}</p>
+          <p className="mt-1 text-xs text-[var(--muted)]">
+            {analysis.status === "done" ? `${analysis.top3.length}개 추천 후보 기준` : "분석 진행 중"}
+          </p>
+        </div>
+        {analysis.status === "done" && (
+          <span className="rounded-full border border-[var(--border)] bg-[var(--background)] px-3 py-1 text-xs font-semibold text-[var(--foreground)]">
+            {summary.decision}
+          </span>
+        )}
+      </div>
 
       {(analysis.status === "idle" || analysis.status === "processing") && (
         <ProcessingState step={analysis.step} />
@@ -27,21 +96,34 @@ function DistrictColumn({ district, runId }: { district: string; runId: string |
 
       {analysis.status === "done" && (
         <div>
-          {top1 ? (
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-4 mb-4">
-              <p className="text-xs text-[var(--muted)] mb-1">TOP 1</p>
-              <p className="text-sm font-medium text-[var(--foreground)] mb-1">{top1.address}</p>
-              <p className="text-lg font-bold text-[var(--accent)] tabular-nums">
-                {top1.soft_score.toFixed(1)}점
-              </p>
+          {summary.top1 ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-4">
+                <p className="text-xs font-medium text-[var(--muted)]">대표 후보</p>
+                <p className="mt-1 text-sm font-semibold leading-snug text-[var(--foreground)]">
+                  {summary.top1.address}
+                </p>
+                <p className="mt-2 text-xs leading-relaxed text-[var(--muted)]">{summary.focus}</p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <Metric label="후보 안정성" value={`평균 ${summary.avgScore.toFixed(1)}점`} />
+                <Metric label="수요 밀도" value={`${formatNumber(summary.avgPopDensity)}명`} />
+                <Metric label="직장인 비율" value={`${(summary.avgWorkerRatio * 100).toFixed(1)}%`} />
+                <Metric
+                  label="최대 연면적"
+                  value={summary.maxFloorArea > 0 ? `${formatNumber(summary.maxFloorArea)}㎡` : "확인 필요"}
+                />
+              </div>
             </div>
           ) : (
-            <p className="text-sm text-[var(--muted)] mb-4">조건에 맞는 후보가 없습니다.</p>
+            <p className="mb-4 text-sm text-[var(--muted)]">조건에 맞는 후보가 없습니다.</p>
           )}
+
           {runId && (
             <Link
               href={`/results/${runId}`}
-              className="inline-block rounded-lg border border-[var(--border)] px-4 py-2 text-sm font-medium text-[var(--foreground)] hover:bg-[var(--background)]"
+              className="mt-5 inline-block rounded-lg border border-[var(--border)] px-4 py-2 text-sm font-medium text-[var(--foreground)] hover:bg-[var(--background)]"
             >
               전체 결과 보기
             </Link>
@@ -79,7 +161,12 @@ export default function ComparePage() {
     <div className="min-h-screen">
       <Header />
       <main className="mx-auto max-w-5xl px-4 py-10">
-        <h1 className="text-xl font-semibold text-[var(--foreground)] mb-6">지역 간 MFC 비교</h1>
+        <div className="mb-6">
+          <h1 className="text-xl font-semibold text-[var(--foreground)]">지역 간 MFC 비교</h1>
+          <p className="mt-1 text-sm text-[var(--muted)]">
+            단일 점수보다 후보 폭, 수요 성격, 건물 규모를 함께 비교합니다.
+          </p>
+        </div>
         <Suspense fallback={<p className="text-sm text-[var(--muted)]">불러오는 중...</p>}>
           <CompareContent />
         </Suspense>

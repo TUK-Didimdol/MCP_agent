@@ -30,6 +30,28 @@ INDUSTRY_CONFIG = {
     "MFC": {"pop_col": "tot_pop"},
 }
 
+LEGAL_DONG_TO_ADM_DONG = {
+    # 종로구: 건축물대장은 법정동, 생활인구 CSV는 행정동 기준이라 직접 매핑이 필요하다.
+    "청진동": "종로1.2.3.4가동",
+    "공평동": "종로1.2.3.4가동",
+    "서린동": "종로1.2.3.4가동",
+    "종로1가": "종로1.2.3.4가동",
+    "종로2가": "종로1.2.3.4가동",
+    "종로3가": "종로1.2.3.4가동",
+    "종로4가": "종로1.2.3.4가동",
+    "신문로1가": "사직동",
+    "신문로2가": "사직동",
+    "당주동": "사직동",
+    "내수동": "사직동",
+    "내자동": "사직동",
+    "연건동": "이화동",
+    "충신동": "이화동",
+    "동숭동": "이화동",
+    "계동": "가회동",
+    "재동": "가회동",
+    "원서동": "가회동",
+}
+
 
 # ════════════════════════════════════════════════════════════
 # 1. 주소 → 좌표 변환 (Kakao Local API)
@@ -244,23 +266,43 @@ def load_population(filepath: str = POPULATION_FILE):
     _pop_df_loaded_at = time.time()
     return _pop_df
 
-def get_population(adm_dong: str, industry: str) -> dict:
+def get_population(adm_dong: str, industry: str, district: str = "") -> dict:
     """
     행정동명을 받아 업종에 맞는 인구 지표를 반환한다.
     반환: { "pop_density": float, "elderly_ratio": float, "worker_ratio": float }
     """
     df  = load_population()
     cfg = INDUSTRY_CONFIG[industry]
-    # 1차: 완전 포함 매칭
-    row = df[df["adm_dong"].str.contains(adm_dong, na=False, regex=False)]
+
+    scoped = df
+    if district and "시군구명" in df.columns:
+        scoped = df[df["시군구명"].str.contains(district, na=False, regex=False)]
+        if scoped.empty:
+            scoped = df
+
+    candidates = [adm_dong]
+    mapped = LEGAL_DONG_TO_ADM_DONG.get(adm_dong)
+    if mapped:
+        candidates.append(mapped)
+
+    row = scoped.iloc[0:0]
+    for name in candidates:
+        row = scoped[scoped["adm_dong"].str.contains(name, na=False, regex=False)]
+        if not row.empty:
+            break
 
     # 2차: 앞 2글자로 부분 매칭 (예: '여의도동' → '여의')
     if row.empty and len(adm_dong) >= 2:
-        row = df[df["adm_dong"].str.contains(adm_dong[:2], na=False, regex=False)]
+        row = scoped[scoped["adm_dong"].str.contains(adm_dong[:2], na=False, regex=False)]
 
     if row.empty:
-        print(f"  [population] '{adm_dong}' 매칭 없음 — 0 반환")
-        return {"pop_density": 0, "elderly_ratio": 0, "worker_ratio": 0}
+        print(f"  [population] '{district} {adm_dong}' 매칭 없음 - 데이터 없음")
+        return {
+            "pop_density": None,
+            "elderly_ratio": None,
+            "worker_ratio": None,
+            "matched": False,
+        }
 
     # 복수 매칭 시 tot_pop 최대 행을 대표값으로 사용
     if len(row) > 1:
@@ -278,6 +320,7 @@ def get_population(adm_dong: str, industry: str) -> dict:
         "pop_density":   float(r.get(pop_col,      0)),
         "elderly_ratio": float(r.get("elder_pop",  0)) / safe_tot,
         "worker_ratio":  float(r.get("worker_pop", 0)) / safe_tot,
+        "matched":       True,
     }
 
 
@@ -302,15 +345,21 @@ def _collect_one(loc: dict, industry: str, run_id: str) -> dict | None:
     zone  = get_zone_type(lat, lng, usage)
 
     # 3) 생활인구
-    pop_data = get_population(adm_dong, industry)
+    pop_data = get_population(adm_dong, industry, district)
+    pop_density = pop_data["pop_density"]
+    elderly_ratio = pop_data["elderly_ratio"]
+    worker_ratio = pop_data["worker_ratio"]
+    pop_label = f"{pop_density:.0f}명" if pop_density is not None else "데이터 없음"
+    elderly_label = f"{elderly_ratio:.1%}" if elderly_ratio is not None else "데이터 없음"
+    worker_label = f"{worker_ratio:.1%}" if worker_ratio is not None else "데이터 없음"
 
     print(
         f"\n  ▸ {address}\n"
         f"    좌표: ({lat:.5f}, {lng:.5f})\n"
         f"    용도지역: {zone} (주용도: {usage})\n"
-        f"    유동인구: {pop_data['pop_density']:.0f}명  "
-        f"노인비율: {pop_data['elderly_ratio']:.1%}  "
-        f"직장인비율: {pop_data['worker_ratio']:.1%}"
+        f"    유동인구: {pop_label}  "
+        f"노인비율: {elderly_label}  "
+        f"직장인비율: {worker_label}"
     )
 
     return {
@@ -322,9 +371,9 @@ def _collect_one(loc: dict, industry: str, run_id: str) -> dict | None:
         "lat":            lat,
         "lng":            lng,
         "zone_type":      zone,
-        "pop_density":    pop_data["pop_density"],
-        "elderly_ratio":  pop_data["elderly_ratio"],
-        "worker_ratio":   pop_data["worker_ratio"],
+        "pop_density":    pop_density,
+        "elderly_ratio":  elderly_ratio,
+        "worker_ratio":   worker_ratio,
         "floor_area":     loc.get("floor_area"),
         "floors":         loc.get("floors"),
         "basement_floors":loc.get("basement_floors"),

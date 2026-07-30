@@ -105,8 +105,13 @@ def _normalize(actual: float, standard: float, operator: str) -> float:
 # ════════════════════════════════════════════════════════════
 # 3. 탈락 기록
 # ════════════════════════════════════════════════════════════
-def _log_rejection(candidate: dict, rule: dict, reason: str,
-                   cur: sqlite3.Cursor):
+def _log_rejection(
+    candidate: dict,
+    rule: dict,
+    reason: str,
+    cur: sqlite3.Cursor,
+    actual_label: str | None = None,
+):
     cur.execute("""
         INSERT INTO rejection_log
             (run_id, industry, address, stage, field,
@@ -117,7 +122,7 @@ def _log_rejection(candidate: dict, rule: dict, reason: str,
         candidate.get("industry", ""),
         candidate.get("address", ""),
         rule["field"],
-        str(candidate.get(rule["field"], "")),
+        actual_label if actual_label is not None else str(candidate.get(rule["field"], "")),
         str(rule["value"]),
         reason,
     ))
@@ -189,8 +194,9 @@ def apply_soft_filter(
             standard  = float(rule["value"])
             weight    = rule["weight"]
             threshold = rule["threshold"]
+            raw_actual = cand.get(field)
             try:
-                actual = float(cand.get(field, 0) or 0)
+                actual = float(raw_actual if raw_actual is not None else 0)
             except (TypeError, ValueError):
                 actual = 0.0
 
@@ -198,9 +204,15 @@ def apply_soft_filter(
                 failed = (operator == ">=" and actual < threshold) or \
                          (operator == "<=" and actual > threshold)
                 if failed:
-                    direction = "<" if operator == ">=" else ">"
-                    exclude_reason = f"{field}={actual:.2f} {direction} 제외 임계값 {threshold}"
-                    _log_rejection(cand, rule, exclude_reason, cur)
+                    if raw_actual is None and field in ("pop_density", "worker_ratio", "elderly_ratio"):
+                        exclude_reason = (
+                            f"{field} 데이터 없음 — 생활인구 행정동 매칭 실패로 제외 기준을 확인할 수 없음"
+                        )
+                        _log_rejection(cand, rule, exclude_reason, cur, actual_label="데이터 없음")
+                    else:
+                        direction = "<" if operator == ">=" else ">"
+                        exclude_reason = f"{field}={actual:.2f} {direction} 제외 임계값 {threshold}"
+                        _log_rejection(cand, rule, exclude_reason, cur)
                     break
 
             # 정규화 점수 계산

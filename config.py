@@ -7,10 +7,19 @@ import os
 from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv(dotenv_path=Path(__file__).parent / ".env", override=True)
+BASE_DIR = Path(__file__).resolve().parent
+
+load_dotenv(dotenv_path=BASE_DIR / ".env", override=True)
+
+
+def _project_path(value: str) -> str:
+    path = Path(value)
+    if path.is_absolute():
+        return str(path)
+    return str(BASE_DIR / path)
 
 # ── DB ──────────────────────────────────────────────────────
-DB_PATH = os.getenv("DB_PATH", "location_agent.db")
+DB_PATH = _project_path(os.getenv("DB_PATH", "location_agent.db"))
 
 # ── AI 모델 ──────────────────────────────────────────────────
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
@@ -20,9 +29,9 @@ KAKAO_GEOCODE_URL = "https://dapi.kakao.com/v2/local/search/address.json"
 TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 
 # ── 데이터 파일 경로 ──────────────────────────────────────────
-BUILDINGS_FILE  = "data/seoul_buildings.csv"
-POPULATION_FILE = "data/living_population.csv"
-RESULTS_DIR     = "results"
+BUILDINGS_FILE  = _project_path("data/seoul_buildings.csv")
+POPULATION_FILE = _project_path("data/living_population.csv")
+RESULTS_DIR     = _project_path("results")
 
 # ── 에이전트 파라미터 ─────────────────────────────────────────
 MAX_STEPS                = 15

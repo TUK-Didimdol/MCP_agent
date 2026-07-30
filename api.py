@@ -101,9 +101,11 @@ def _fetch_all_candidates(run_id: str) -> list[dict]:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""
-        SELECT address, lat, lng, zone_type, soft_score, final_rank
+        SELECT address, lat, lng, zone_type, pop_density, worker_ratio,
+               floor_area, floors, basement_floors, soft_score, final_rank
         FROM candidates
         WHERE run_id = ? AND lat IS NOT NULL AND lng IS NOT NULL
+        ORDER BY COALESCE(final_rank, 999), soft_score DESC
     """, (run_id,)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
