@@ -13,13 +13,15 @@ if sys.platform == "win32":
 
 import json
 import os
+import sqlite3
 import uuid
 import argparse
+from typing import Callable
 
 from google import genai
 from google.genai import types
 
-from config import GEMINI_MODEL, MAX_STEPS, DISPLAY_WIDTH
+from config import DB_PATH, GEMINI_MODEL, MAX_STEPS, DISPLAY_WIDTH
 from db_setup import init_db, seed_filter_rules
 from utils import gemini_with_retry as _gemini_with_retry
 from ranker import rank_candidates
@@ -114,11 +116,17 @@ TOP 3 추천 (행정동 단위, 점수 내림차순):
 # ════════════════════════════════════════════════════════════
 # 에이전트 실행
 # ════════════════════════════════════════════════════════════
-def run_agent(query: str, run_id: str | None = None) -> str:
+def run_agent(
+    query: str,
+    run_id: str | None = None,
+    on_step: Callable[[str], None] | None = None,
+) -> str:
     """
-    query : 사용자 질의
-    run_id: 외부(API 등)에서 이미 발급한 run_id를 그대로 쓰고 싶을 때 지정.
-            생략하면 새로 생성한다 (CLI 기본 동작).
+    query  : 사용자 질의
+    run_id : 외부(API 등)에서 이미 발급한 run_id를 그대로 쓰고 싶을 때 지정.
+             생략하면 새로 생성한다 (CLI 기본 동작).
+    on_step: 툴이 호출될 때마다 그 이름으로 호출되는 콜백. API가 실시간 진행
+             상태를 노출하는 데 사용한다 (생략하면 아무 효과 없음).
     """
     query  = validate_query(query)
     run_id = run_id or str(uuid.uuid4())[:8]
@@ -131,6 +139,11 @@ def run_agent(query: str, run_id: str | None = None) -> str:
         conn = init_db()
         if conn.execute("SELECT COUNT(*) FROM filter_rules").fetchone()[0] == 0:
             seed_filter_rules(conn)
+        conn.execute(
+            "INSERT OR REPLACE INTO runs (run_id, industry, query, status) VALUES (?, 'MFC', ?, 'processing')",
+            (run_id, query),
+        )
+        conn.commit()
         conn.close()
 
         messages = [types.Content(role="user", parts=[types.Part(text=query)])]
@@ -190,6 +203,8 @@ def run_agent(query: str, run_id: str | None = None) -> str:
                 t_name = fc.name
                 t_args = dict(fc.args)
                 tool_history.append(t_name)
+                if on_step:
+                    on_step(t_name)
 
                 print(f"  Action: {t_name}("
                       + ", ".join(f"{k}={v}" for k, v in t_args.items()
@@ -223,6 +238,8 @@ def run_agent(query: str, run_id: str | None = None) -> str:
             final_text = "최대 스텝 초과."
             print(f"  ⚠  MAX_STEPS({MAX_STEPS}) 도달")
 
+        if on_step:
+            on_step("ranking")
         rank_result = rank_candidates(last_top10, "MFC") if last_top10 else {"top3": []}
         notify(rank_result, run_id)
 
@@ -230,11 +247,23 @@ def run_agent(query: str, run_id: str | None = None) -> str:
         print(f"  run_id={run_id}  |  {step}스텝")
         print(f"  툴 이력: {' → '.join(tool_history) or '없음'}")
         print(f"{'═'*DISPLAY_WIDTH}\n")
+
+        _update_run_status(run_id, "done")
         return final_text
+    except Exception:
+        _update_run_status(run_id, "error")
+        raise
     finally:
         # 이번 분석에서 adjust_filter_rules로 저장된 임시 오버라이드는
         # 성공/실패와 무관하게 항상 정리해 메모리 누수를 방지한다.
         clear_overrides(run_id)
+
+
+def _update_run_status(run_id: str, status: str) -> None:
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("UPDATE runs SET status = ? WHERE run_id = ?", (status, run_id))
+    conn.commit()
+    conn.close()
 
 
 # ════════════════════════════════════════════════════════════

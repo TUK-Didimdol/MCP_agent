@@ -159,10 +159,24 @@ def init_db():
         WHERE cached_at < datetime('now', 'localtime', '-{GEOCODE_CACHE_TTL_DAYS} days')
     """)
 
+    # ── 8. runs ──────────────────────────────────────────────
+    # 웹 UI의 "결과 이력 조회" 기능용. run_agent()가 시작할 때 질의를 기록하고
+    # 끝날 때 상태를 갱신한다. candidates 테이블은 run_id만 있고 원본 질의
+    # 텍스트가 없어서, 이력 목록을 보여주려면 이 테이블이 필요하다.
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS runs (
+        run_id     TEXT PRIMARY KEY,
+        industry   TEXT NOT NULL,
+        query      TEXT NOT NULL,
+        status     TEXT NOT NULL DEFAULT 'processing',   -- processing | done | error
+        created_at TEXT DEFAULT (datetime('now','localtime'))
+    )
+    """)
+
     conn.commit()
     seed_districts(conn)
     migrate_filter_rules(conn)
-    print("✓ 테이블 생성 완료 (7개)")
+    print("✓ 테이블 생성 완료 (8개)")
     return conn
 
 

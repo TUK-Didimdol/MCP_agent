@@ -75,7 +75,7 @@ def _fetch_top3(run_id: str) -> list[dict]:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""
-        SELECT final_rank, address, zone_type, pop_density, worker_ratio,
+        SELECT final_rank, address, lat, lng, zone_type, pop_density, worker_ratio,
                floor_area, floors, basement_floors, soft_score, final_reason
         FROM candidates
         WHERE run_id = ? AND final_rank IS NOT NULL
@@ -85,9 +85,26 @@ def _fetch_top3(run_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def _fetch_all_candidates(run_id: str) -> list[dict]:
+    """지도 표시용 — 이번 run_id에서 수집된 모든 후보(탈락 포함)를 좌표와 함께 가져온다.
+    soft_score가 NULL이면 hard/soft filter에서 제외된 후보, final_rank가 있으면 TOP3다."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("""
+        SELECT address, lat, lng, zone_type, soft_score, final_rank
+        FROM candidates
+        WHERE run_id = ? AND lat IS NOT NULL AND lng IS NOT NULL
+    """, (run_id,)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
 def _run_in_background(query: str, run_id: str) -> None:
+    def on_step(step: str) -> None:
+        _set_job(run_id, step=step)
+
     try:
-        result = run_agent(query, run_id=run_id)
+        result = run_agent(query, run_id=run_id, on_step=on_step)
         _set_job(run_id, status="done", result=result, top3=_fetch_top3(run_id))
     except QueryValidationError as e:
         _set_job(run_id, status="error", error=str(e))
@@ -136,9 +153,45 @@ def analyze(req: AnalyzeRequest, request: Request):
 @app.get("/analyze/{run_id}")
 def get_analysis(run_id: str):
     job = _get_job(run_id)
-    if job is None:
+    if job is not None:
+        return job
+
+    # 서버 재시작 등으로 메모리에 없으면 DB에서 복원한다 (결과 이력 조회용).
+    # 원본 마크다운 리포트(result)는 메모리에만 있어 복원 대상에서 제외한다 —
+    # 대신 top3 구조화 데이터는 candidates 테이블에서 그대로 살아있다.
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute(
+        "SELECT status, query FROM runs WHERE run_id = ?", (run_id,)
+    ).fetchone()
+    conn.close()
+    if row is None:
         raise HTTPException(status_code=404, detail="존재하지 않는 run_id입니다.")
-    return job
+    return {
+        "status": row["status"],
+        "query": row["query"],
+        "top3": _fetch_top3(run_id),
+        "result": None,
+    }
+
+
+@app.get("/analyses")
+def list_analyses(limit: int = 20):
+    """결과 이력 목록. 최근 분석부터 반환한다."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        "SELECT run_id, query, status, created_at FROM runs ORDER BY created_at DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    conn.close()
+    return {"runs": [dict(r) for r in rows]}
+
+
+@app.get("/analyze/{run_id}/candidates")
+def get_candidates(run_id: str):
+    """지도 시각화용 — 이번 분석에서 수집된 모든 후보의 좌표를 반환한다."""
+    return {"candidates": _fetch_all_candidates(run_id)}
 
 
 @app.get("/analyze/{run_id}/rejections")

@@ -1,6 +1,8 @@
 type Candidate = {
   final_rank: number;
   address: string;
+  lat: number | null;
+  lng: number | null;
   zone_type: string;
   pop_density: number;
   worker_ratio: number;

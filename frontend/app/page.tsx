@@ -1,11 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
 import { Header } from "./components/Header";
 import { ProcessingState } from "./components/ProcessingState";
-import { CandidateCard, type Candidate } from "./components/CandidateCard";
-import { RejectedList } from "./components/RejectedList";
+import { ResultsView } from "./components/ResultsView";
+import type { Candidate } from "./components/CandidateCard";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -20,11 +19,11 @@ const EXAMPLES = [
 export default function Home() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<JobStatus>("idle");
+  const [step, setStep] = useState<string | undefined>(undefined);
   const [runId, setRunId] = useState<string | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [top3, setTop3] = useState<Candidate[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [showReport, setShowReport] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
@@ -61,6 +60,8 @@ export default function Home() {
           setStatus("error");
           setError(data.error || "분석 중 오류가 발생했습니다.");
           stopPolling();
+        } else if (data.step) {
+          setStep(data.step);
         }
       } catch {
         setStatus("error");
@@ -75,10 +76,10 @@ export default function Home() {
     if (!trimmed || status === "processing") return;
 
     setStatus("processing");
+    setStep(undefined);
     setResult(null);
     setTop3([]);
     setError(null);
-    setShowReport(false);
     setRunId(null);
 
     try {
@@ -157,7 +158,7 @@ export default function Home() {
           ))}
         </div>
 
-        {status === "processing" && <ProcessingState />}
+        {status === "processing" && <ProcessingState step={step} />}
 
         {status === "error" && error && (
           <div className="rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-300">
@@ -165,41 +166,7 @@ export default function Home() {
           </div>
         )}
 
-        {status === "done" && top3.length > 0 && (
-          <div className="space-y-4">
-            <h2 className="text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
-              추천 TOP {top3.length}
-            </h2>
-            {top3.map((c) => (
-              <CandidateCard key={c.address} candidate={c} />
-            ))}
-
-            {runId && <RejectedList runId={runId} />}
-
-            {result && (
-              <div className="mt-8">
-                <button
-                  type="button"
-                  onClick={() => setShowReport((v) => !v)}
-                  className="text-sm font-medium text-[var(--muted)] hover:text-[var(--foreground)] transition-colors"
-                >
-                  {showReport ? "▾" : "▸"} 전체 분석 리포트 보기
-                </button>
-                {showReport && (
-                  <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 prose prose-sm dark:prose-invert max-w-none">
-                    <ReactMarkdown>{result}</ReactMarkdown>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {status === "done" && top3.length === 0 && result && (
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 prose prose-sm dark:prose-invert max-w-none">
-            <ReactMarkdown>{result}</ReactMarkdown>
-          </div>
-        )}
+        {status === "done" && runId && <ResultsView runId={runId} top3={top3} result={result} />}
       </main>
     </div>
   );

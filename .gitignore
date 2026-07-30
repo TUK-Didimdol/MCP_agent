@@ -26,8 +26,8 @@ npm-debug.log*
 # 데이터 파일 (대용량)
 data/
 
-# 결과물 (자동 생성 파일)
-results/
+# 결과물 (자동 생성 파일) — 루트에만 적용 (frontend/app/results/ 라우트와 겹치지 않도록)
+/results/
 
 # Claude Code 설정
 .claude/
