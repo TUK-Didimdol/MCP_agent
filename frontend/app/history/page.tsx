@@ -10,6 +10,7 @@ type RunSummary = {
   run_id: string;
   query: string;
   status: string;
+  error_message?: string | null;
   created_at: string;
 };
 
@@ -59,6 +60,11 @@ export default function HistoryPage() {
                     {run.query}
                   </p>
                   <p className="text-xs text-[var(--muted)] mt-0.5">{run.created_at}</p>
+                  {run.status === "error" && run.error_message && (
+                    <p className="mt-1 truncate text-xs text-red-600 dark:text-red-300">
+                      {run.error_message}
+                    </p>
+                  )}
                 </div>
                 <span
                   className={`shrink-0 text-xs font-medium rounded-full px-2 py-1 ${

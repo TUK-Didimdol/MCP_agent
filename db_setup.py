@@ -1,5 +1,10 @@
 import sqlite3
 import json
+import sys
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 from config import DB_PATH, GEOCODE_CACHE_TTL_DAYS
 
@@ -169,9 +174,25 @@ def init_db():
         industry   TEXT NOT NULL,
         query      TEXT NOT NULL,
         status     TEXT NOT NULL DEFAULT 'processing',   -- processing | done | error
+        error_message TEXT,
+        error_detail  TEXT,
+        completed_at  TEXT,
+        updated_at TEXT DEFAULT (datetime('now','localtime')),
         created_at TEXT DEFAULT (datetime('now','localtime'))
     )
     """)
+
+    for col, typedef in [
+        ("error_message", "TEXT"),
+        ("error_detail", "TEXT"),
+        ("completed_at", "TEXT"),
+        ("updated_at", "TEXT"),
+    ]:
+        try:
+            cur.execute(f"ALTER TABLE runs ADD COLUMN {col} {typedef}")
+        except Exception:
+            pass
+    cur.execute("UPDATE runs SET updated_at = COALESCE(updated_at, created_at, datetime('now','localtime'))")
 
     # ── 9. web_insights ───────────────────────────────────────
     # Tavily 검색 결과를 run_id 단위로 저장한다. 후보 점수 산정에는 직접 섞지 않고,

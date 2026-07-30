@@ -11,21 +11,32 @@ run_agent()는 Gemini ReAct 루프 때문에 짧으면 10초, 길면 1분 넘게
 """
 
 import json
+import hmac
+import logging
 import sqlite3
 import threading
 import time
+import traceback
 import uuid
 from contextlib import asynccontextmanager
 from collections import defaultdict
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from config import DB_PATH
+from config import (
+    ANALYZE_API_TOKEN,
+    ANALYZE_MAX_ACTIVE_JOBS,
+    ANALYZE_RATE_LIMIT_PER_MINUTE,
+    API_ALLOWED_ORIGINS,
+    DB_PATH,
+)
 from db_setup import init_db
 from agent import run_agent, validate_query, QueryValidationError
 from tools.web import get_rejection_log, get_web_insights
+
+logger = logging.getLogger("mfc_agent.api")
 
 
 @asynccontextmanager
@@ -40,7 +51,7 @@ app = FastAPI(title="MFC 입지 최적화 에이전트 API", lifespan=lifespan)
 # 프론트엔드 도메인이 정해지면 allow_origins를 그 도메인으로 좁힌다.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=API_ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -50,7 +61,7 @@ app.add_middleware(
 # 요청/응답 모델
 # ════════════════════════════════════════════════════════════
 class AnalyzeRequest(BaseModel):
-    query: str
+    query: str = Field(min_length=2, max_length=500)
 
 
 class AnalyzeAcceptedResponse(BaseModel):
@@ -77,6 +88,69 @@ def _get_job(run_id: str) -> dict | None:
     with _jobs_lock:
         job = _jobs.get(run_id)
         return dict(job) if job is not None else None
+
+
+def _active_job_count() -> int:
+    with _jobs_lock:
+        return sum(1 for job in _jobs.values() if job.get("status") == "processing")
+
+
+def _persist_run_error(run_id: str, message: str, detail: str | None = None) -> None:
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(
+        """
+        UPDATE runs
+        SET status = 'error',
+            error_message = ?,
+            error_detail = ?,
+            completed_at = datetime('now','localtime'),
+            updated_at = datetime('now','localtime')
+        WHERE run_id = ?
+        """,
+        (message, detail, run_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def _create_run(run_id: str, query: str) -> None:
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(
+        """
+        INSERT INTO runs (run_id, industry, query, status, updated_at)
+        VALUES (?, 'MFC', ?, 'processing', datetime('now','localtime'))
+        ON CONFLICT(run_id) DO UPDATE SET
+            query = excluded.query,
+            status = 'processing',
+            error_message = NULL,
+            error_detail = NULL,
+            completed_at = NULL,
+            updated_at = datetime('now','localtime')
+        """,
+        (run_id, query),
+    )
+    conn.commit()
+    conn.close()
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",", 1)[0].strip() or "unknown"
+    return request.client.host if request.client else "unknown"
+
+
+def _require_analyze_token(request: Request) -> None:
+    if not ANALYZE_API_TOKEN:
+        return
+
+    authorization = request.headers.get("authorization", "")
+    bearer = authorization.removeprefix("Bearer ").strip()
+    provided = request.headers.get("x-api-key", "") or bearer
+    if not provided or not hmac.compare_digest(provided, ANALYZE_API_TOKEN):
+        raise HTTPException(status_code=401, detail="분석 API 인증에 실패했습니다.")
 
 
 def _fetch_top3(run_id: str) -> list[dict]:
@@ -119,16 +193,21 @@ def _run_in_background(query: str, run_id: str) -> None:
         result = run_agent(query, run_id=run_id, on_step=on_step)
         _set_job(run_id, status="done", result=result, top3=_fetch_top3(run_id))
     except QueryValidationError as e:
-        _set_job(run_id, status="error", error=str(e))
+        message = str(e)
+        _persist_run_error(run_id, message)
+        _set_job(run_id, status="error", error=message)
     except Exception as e:
-        print(f"  [api] run_id={run_id} 처리 중 오류: {e}")
-        _set_job(run_id, status="error", error="분석 중 오류가 발생했습니다.")
+        message = "분석 중 오류가 발생했습니다. 서버 로그와 분석 이력을 확인해 주세요."
+        detail = "".join(traceback.format_exception(type(e), e, e.__traceback__))
+        logger.exception("analysis failed: run_id=%s", run_id)
+        _persist_run_error(run_id, message, detail)
+        _set_job(run_id, status="error", error=message)
 
 
 # ════════════════════════════════════════════════════════════
 # IP당 분당 요청 수 제한 (Gemini/Tavily 비용 보호)
 # ════════════════════════════════════════════════════════════
-_RATE_LIMIT_PER_MINUTE = 10
+_RATE_LIMIT_PER_MINUTE = ANALYZE_RATE_LIMIT_PER_MINUTE
 _rate_lock = threading.Lock()
 _rate_log: dict[str, list[float]] = defaultdict(list)
 
@@ -147,9 +226,14 @@ def _check_rate_limit(client_ip: str) -> bool:
 # ════════════════════════════════════════════════════════════
 @app.post("/analyze", response_model=AnalyzeAcceptedResponse, status_code=202)
 def analyze(req: AnalyzeRequest, request: Request):
-    client_ip = request.client.host if request.client else "unknown"
+    _require_analyze_token(request)
+
+    if _active_job_count() >= ANALYZE_MAX_ACTIVE_JOBS:
+        raise HTTPException(status_code=429, detail="진행 중인 분석이 많습니다. 잠시 후 다시 시도해 주세요.")
+
+    client_ip = _client_ip(request)
     if not _check_rate_limit(client_ip):
-        raise HTTPException(status_code=429, detail="요청이 너무 많습니다. 잠시 후 다시 시도해주세요.")
+        raise HTTPException(status_code=429, detail="요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.")
 
     try:
         query = validate_query(req.query)
@@ -157,6 +241,7 @@ def analyze(req: AnalyzeRequest, request: Request):
         raise HTTPException(status_code=400, detail=str(e))
 
     run_id = str(uuid.uuid4())[:8]
+    _create_run(run_id, query)
     _set_job(run_id, status="processing")
     threading.Thread(target=_run_in_background, args=(query, run_id), daemon=True).start()
     return AnalyzeAcceptedResponse(run_id=run_id)
@@ -174,7 +259,7 @@ def get_analysis(run_id: str):
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     row = conn.execute(
-        "SELECT status, query FROM runs WHERE run_id = ?", (run_id,)
+        "SELECT status, query, error_message FROM runs WHERE run_id = ?", (run_id,)
     ).fetchone()
     conn.close()
     if row is None:
@@ -184,16 +269,17 @@ def get_analysis(run_id: str):
         "query": row["query"],
         "top3": _fetch_top3(run_id),
         "result": None,
+        "error": row["error_message"],
     }
 
 
 @app.get("/analyses")
-def list_analyses(limit: int = 20):
+def list_analyses(limit: int = Query(20, ge=1, le=50)):
     """결과 이력 목록. 최근 분석부터 반환한다."""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
-        "SELECT run_id, query, status, created_at FROM runs ORDER BY created_at DESC LIMIT ?",
+        "SELECT run_id, query, status, error_message, created_at FROM runs ORDER BY created_at DESC LIMIT ?",
         (limit,),
     ).fetchall()
     conn.close()

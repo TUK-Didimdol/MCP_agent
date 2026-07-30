@@ -172,7 +172,17 @@ def run_agent(
         if conn.execute("SELECT COUNT(*) FROM filter_rules").fetchone()[0] == 0:
             seed_filter_rules(conn)
         conn.execute(
-            "INSERT OR REPLACE INTO runs (run_id, industry, query, status) VALUES (?, 'MFC', ?, 'processing')",
+            """
+            INSERT INTO runs (run_id, industry, query, status, updated_at)
+            VALUES (?, 'MFC', ?, 'processing', datetime('now','localtime'))
+            ON CONFLICT(run_id) DO UPDATE SET
+                query = excluded.query,
+                status = 'processing',
+                error_message = NULL,
+                error_detail = NULL,
+                completed_at = NULL,
+                updated_at = datetime('now','localtime')
+            """,
             (run_id, query),
         )
         conn.commit()
@@ -295,7 +305,16 @@ def run_agent(
 
 def _update_run_status(run_id: str, status: str) -> None:
     conn = sqlite3.connect(DB_PATH)
-    conn.execute("UPDATE runs SET status = ? WHERE run_id = ?", (status, run_id))
+    conn.execute(
+        """
+        UPDATE runs
+        SET status = ?,
+            completed_at = CASE WHEN ? IN ('done', 'error') THEN datetime('now','localtime') ELSE completed_at END,
+            updated_at = datetime('now','localtime')
+        WHERE run_id = ?
+        """,
+        (status, status, run_id),
+    )
     conn.commit()
     conn.close()
 

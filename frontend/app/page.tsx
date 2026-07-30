@@ -13,15 +13,19 @@ import {
 } from "./lib/buildQuery";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const ANALYZE_API_TOKEN = process.env.NEXT_PUBLIC_ANALYZE_API_TOKEN || "";
 const MAX_COMPARE = 3;
 
 type Mode = "single" | "multi";
 type WizardStep = "mode" | "district" | "conditions";
 
 async function requestAnalysis(query: string): Promise<string> {
+  const headers: HeadersInit = { "Content-Type": "application/json" };
+  if (ANALYZE_API_TOKEN) headers["X-API-Key"] = ANALYZE_API_TOKEN;
+
   const res = await fetch(`${API_URL}/analyze`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({ query }),
   });
   if (!res.ok) {

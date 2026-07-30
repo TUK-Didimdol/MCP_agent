@@ -8,6 +8,7 @@ import { RejectedList } from "./RejectedList";
 import { WebInsights } from "./WebInsights";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const SHOW_AI_RAW_REPORT = process.env.NEXT_PUBLIC_SHOW_AI_RAW_REPORT === "true";
 
 type Props = {
   runId: string;
@@ -211,7 +212,7 @@ export function ResultsView({ runId, top3, result }: Props) {
   const [showReport, setShowReport] = useState(false);
 
   if (top3.length === 0) {
-    if (!result) return null;
+    if (!result || !SHOW_AI_RAW_REPORT) return null;
     return (
       <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 prose prose-sm dark:prose-invert max-w-none">
         <ReactMarkdown>{result}</ReactMarkdown>
@@ -240,7 +241,7 @@ export function ResultsView({ runId, top3, result }: Props) {
 
       <RejectedList runId={runId} />
 
-      {result && (
+      {SHOW_AI_RAW_REPORT && result && (
         <div>
           <button
             type="button"

@@ -21,6 +21,18 @@ def _project_path(value: str) -> str:
 # ── DB ──────────────────────────────────────────────────────
 DB_PATH = _project_path(os.getenv("DB_PATH", "location_agent.db"))
 
+API_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "API_ALLOWED_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000",
+    ).split(",")
+    if origin.strip()
+]
+ANALYZE_API_TOKEN = os.getenv("ANALYZE_API_TOKEN", "").strip()
+ANALYZE_RATE_LIMIT_PER_MINUTE = int(os.getenv("ANALYZE_RATE_LIMIT_PER_MINUTE", "10"))
+ANALYZE_MAX_ACTIVE_JOBS = int(os.getenv("ANALYZE_MAX_ACTIVE_JOBS", "3"))
+
 # ── AI 모델 ──────────────────────────────────────────────────
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
 
