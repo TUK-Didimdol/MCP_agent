@@ -7,7 +7,7 @@ const STEP_LABEL: Record<string, string> = {
   load_filter_rules: "분석 기준을 불러오는 중입니다",
   adjust_filter_rules: "요청하신 조건을 반영하는 중입니다",
   search_buildings: "건축물대장에서 후보 건물을 탐색하는 중입니다",
-  search_web: "상권 정보를 검색하는 중입니다",
+  search_web: "최신 웹 인사이트를 확인하는 중입니다",
   collect_and_filter: "인구·용도 데이터를 수집하고 점수를 계산하는 중입니다",
   expand_search_area: "인접 자치구까지 검색 범위를 넓히는 중입니다",
   get_rejection_log: "탈락 사유를 확인하는 중입니다",

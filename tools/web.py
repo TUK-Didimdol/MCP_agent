@@ -9,8 +9,6 @@ from districts import get_adjacent_districts
 
 _TAVILY_KEY = os.getenv("TAVILY_API_KEY", "YOUR_KEY")
 _TAVILY_INTENTS = {"trend", "competitor", "development", "risk", "general"}
-_INSIGHT_KEYWORDS = ("최신", "상권", "호재", "개발", "경쟁", "트렌드", "뉴스", "이슈")
-_COMPETITOR_KEYWORDS = ("경쟁", "경쟁사", "출점")
 _TAVILY_TIMEOUT_SECONDS = 4
 _MAX_VISIBLE_INSIGHTS = 3
 
@@ -18,15 +16,16 @@ DECLARATIONS = [
     {
         "name": "search_web",
         "description": (
-            "Tavily API로 실시간 웹 검색을 수행한다. "
-            "상권 트렌드, 개발 호재, 경쟁사 동향 등 DB에 없는 최신 정보를 수집할 때 사용한다."
+            "Tavily API로 최신 상권, 개발 호재, 경쟁사 동향을 검색한다. "
+            "후보 수집과 점수화 이후 최신 정보가 TOP3 판단에 필요할 때만 호출한다. "
+            "한 분석에서 기본 2회까지만 허용되고, competitor intent는 최대 3회째에만 추가 허용된다."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "검색 쿼리. 생략하면 district/adm_dong/intent로 템플릿을 만든다.",
+                    "description": "검색 쿼리. 가능하면 직접 작성보다 district/adm_dong/intent를 사용한다.",
                 },
                 "district": {
                     "type": "string",
@@ -157,6 +156,34 @@ def _save_web_insight(
     conn.close()
 
 
+def _count_search_attempts(run_id: str) -> int:
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS web_insights (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id       TEXT NOT NULL,
+            district     TEXT,
+            adm_dong     TEXT,
+            intent       TEXT NOT NULL,
+            query        TEXT NOT NULL,
+            summary      TEXT,
+            sources      TEXT NOT NULL DEFAULT '[]',
+            error        TEXT,
+            created_at   TEXT DEFAULT (datetime('now','localtime'))
+        )
+    """)
+    count = conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM web_insights
+        WHERE run_id = ? AND COALESCE(error, '') NOT LIKE 'Tavily 호출 한도%'
+        """,
+        (run_id,),
+    ).fetchone()[0]
+    conn.close()
+    return int(count)
+
+
 def get_web_insights(run_id: str, db_path: str = DB_PATH) -> list[dict]:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
@@ -208,6 +235,21 @@ def search_web(args: dict, run_id: str) -> str:
     intent = args.get("intent", "general")
     intent = intent if intent in _TAVILY_INTENTS else "general"
     query = args.get("query") or _build_query(district, adm_dong, intent)
+    used_count = _count_search_attempts(run_id)
+    allowed_count = 3 if intent == "competitor" else 2
+    if used_count >= allowed_count:
+        error = (
+            "Tavily 호출 한도를 초과해 웹 검색을 건너뜁니다. "
+            "기존 웹 인사이트와 후보 점수만 사용해 판단하세요."
+        )
+        print(f"    └ {error}")
+        return json.dumps({
+            "query": query,
+            "summary": "",
+            "sources": [],
+            "error": error,
+        }, ensure_ascii=False)
+
     print(f"    └ 웹 검색: '{query}'")
     if not _TAVILY_KEY or _TAVILY_KEY == "YOUR_KEY":
         error = "TAVILY_API_KEY가 설정되지 않아 웹 검색을 건너뜁니다."
@@ -251,35 +293,6 @@ def search_web(args: dict, run_id: str) -> str:
             "sources": [],
             "error":   error,
         }, ensure_ascii=False)
-
-
-def should_collect_web_insights(query: str, candidates: list[dict]) -> bool:
-    if any(keyword in query for keyword in _INSIGHT_KEYWORDS):
-        return True
-    top3 = candidates[:3]
-    if len(top3) < 2:
-        return False
-    scores = [float(c.get("soft_score", 0) or 0) for c in top3]
-    return max(scores) - min(scores) <= 5
-
-
-def collect_web_insights_for_candidates(query: str, candidates: list[dict], run_id: str) -> None:
-    if not should_collect_web_insights(query, candidates):
-        return
-    seen: set[tuple[str, str]] = set()
-    for cand in candidates[:2]:
-        district = str(cand.get("district", "") or "")
-        adm_dong = str(cand.get("adm_dong", "") or "")
-        key = (district, adm_dong)
-        if key in seen:
-            continue
-        seen.add(key)
-        intents = ["trend", "development"]
-        if any(keyword in query for keyword in _COMPETITOR_KEYWORDS):
-            intents.append("competitor")
-        for intent in intents:
-            search_web({"district": district, "adm_dong": adm_dong, "intent": intent}, run_id)
-        break
 
 
 def expand_search_area(args: dict, run_id: str) -> str:

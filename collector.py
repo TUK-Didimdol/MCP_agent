@@ -7,6 +7,7 @@ collector.py — 데이터 수집 모듈
 """
 
 import os
+import csv
 import re
 import sqlite3
 import time
@@ -17,7 +18,7 @@ import pandas as pd
 
 from config import (
     DB_PATH, KAKAO_GEOCODE_URL,
-    POPULATION_FILE,
+    POPULATION_FILE, LEGAL_DONG_MAPPING_FILE,
     GEOCODE_MAX_WORKERS, CSV_CACHE_TTL_SECONDS,
 )
 from districts import get_district_center
@@ -30,27 +31,34 @@ INDUSTRY_CONFIG = {
     "MFC": {"pop_col": "tot_pop"},
 }
 
-LEGAL_DONG_TO_ADM_DONG = {
-    # 종로구: 건축물대장은 법정동, 생활인구 CSV는 행정동 기준이라 직접 매핑이 필요하다.
-    "청진동": "종로1.2.3.4가동",
-    "공평동": "종로1.2.3.4가동",
-    "서린동": "종로1.2.3.4가동",
-    "종로1가": "종로1.2.3.4가동",
-    "종로2가": "종로1.2.3.4가동",
-    "종로3가": "종로1.2.3.4가동",
-    "종로4가": "종로1.2.3.4가동",
-    "신문로1가": "사직동",
-    "신문로2가": "사직동",
-    "당주동": "사직동",
-    "내수동": "사직동",
-    "내자동": "사직동",
-    "연건동": "이화동",
-    "충신동": "이화동",
-    "동숭동": "이화동",
-    "계동": "가회동",
-    "재동": "가회동",
-    "원서동": "가회동",
-}
+_legal_dong_mapping: dict[tuple[str, str], str] | None = None
+
+
+def load_legal_dong_mapping(filepath: str = LEGAL_DONG_MAPPING_FILE) -> dict[tuple[str, str], str]:
+    global _legal_dong_mapping
+    if _legal_dong_mapping is not None:
+        return _legal_dong_mapping
+
+    mapping: dict[tuple[str, str], str] = {}
+    try:
+        with open(filepath, newline="", encoding="utf-8-sig") as f:
+            for row in csv.DictReader(f):
+                district = (row.get("district") or "").strip()
+                legal_dong = (row.get("legal_dong") or "").strip()
+                admin_dong = (row.get("admin_dong") or "").strip()
+                if legal_dong and admin_dong:
+                    mapping[(district, legal_dong)] = admin_dong
+                    mapping.setdefault(("", legal_dong), admin_dong)
+    except FileNotFoundError:
+        print(f"  [population] 법정동-행정동 매핑 파일 없음: {filepath}")
+
+    _legal_dong_mapping = mapping
+    return mapping
+
+
+def map_legal_to_admin_dong(legal_dong: str, district: str = "") -> str | None:
+    mapping = load_legal_dong_mapping()
+    return mapping.get((district, legal_dong)) or mapping.get(("", legal_dong))
 
 
 # ════════════════════════════════════════════════════════════
@@ -122,19 +130,19 @@ def _address_variants(address: str):
         yield simplified
 
 
-def _center_fallback(address: str, district: str) -> tuple[float, float] | None:
+def _center_fallback(address: str, district: str) -> tuple[float, float, str] | None:
     center = get_district_center(district) if district else None
     if center:
         lat, lng = center
         print(f"  [geocode] '{address}' → {district} 중심 좌표 근사 (lat={lat:.4f}, lng={lng:.4f})")
-        return lat, lng
+        return lat, lng, "district_center"
     print(f"  [geocode] '{address}' 최종 실패 — 후보 제외")
     return None
 
 
 def geocode_with_fallback(
     address: str, district: str = ""
-) -> tuple[float, float] | None:
+) -> tuple[float, float, str] | None:
     """
     캐시 → Kakao API(원본 주소 → 시도명 제거) → 자치구 BBOX 중심 좌표 근사 순으로 시도한다.
     같은 주소를 이미 성공적으로 지오코딩한 적이 있으면 API 호출 없이 캐시를 반환한다.
@@ -142,7 +150,8 @@ def geocode_with_fallback(
     """
     cached = _get_cached_geocode(address)
     if cached:
-        return cached
+        lat, lng = cached
+        return lat, lng, "cache"
 
     for candidate_address in _address_variants(address):
         try:
@@ -152,7 +161,8 @@ def geocode_with_fallback(
             return _center_fallback(address, district)
         if result:
             _save_geocode_cache(address, result)
-            return result
+            lat, lng = result
+            return lat, lng, "kakao"
 
     return _center_fallback(address, district)
 
@@ -281,7 +291,7 @@ def get_population(adm_dong: str, industry: str, district: str = "") -> dict:
             scoped = df
 
     candidates = [adm_dong]
-    mapped = LEGAL_DONG_TO_ADM_DONG.get(adm_dong)
+    mapped = map_legal_to_admin_dong(adm_dong, district)
     if mapped:
         candidates.append(mapped)
 
@@ -338,7 +348,7 @@ def _collect_one(loc: dict, industry: str, run_id: str) -> dict | None:
     if coords is None:
         print(f"\n  ▸ {address}\n    좌표 변환 실패 — 제외")
         return None
-    lat, lng = coords
+    lat, lng, geocode_source = coords
 
     # 2) 용도지역 (건물 주용도 기반)
     usage = loc.get("usage", "")   # 건축물대장 MN_USG_CD_NM
@@ -370,6 +380,7 @@ def _collect_one(loc: dict, industry: str, run_id: str) -> dict | None:
         "district":       district,
         "lat":            lat,
         "lng":            lng,
+        "geocode_source": geocode_source,
         "zone_type":      zone,
         "pop_density":    pop_density,
         "elderly_ratio":  elderly_ratio,
@@ -430,11 +441,11 @@ def save_candidates(candidates: list[dict], db_path: str = DB_PATH):
     cur  = conn.cursor()
     cur.executemany("""
         INSERT INTO candidates
-            (run_id, industry, address, lat, lng, zone_type,
+            (run_id, industry, address, district, adm_dong, lat, lng, geocode_source, zone_type,
              pop_density, elderly_ratio, worker_ratio,
              floor_area, floors, basement_floors)
         VALUES
-            (:run_id, :industry, :address, :lat, :lng, :zone_type,
+            (:run_id, :industry, :address, :district, :adm_dong, :lat, :lng, :geocode_source, :zone_type,
              :pop_density, :elderly_ratio, :worker_ratio,
              :floor_area, :floors, :basement_floors)
     """, candidates)

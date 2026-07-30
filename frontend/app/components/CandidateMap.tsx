@@ -12,6 +12,7 @@ type MapCandidate = {
   zone_type: string;
   soft_score: number | null;
   final_rank: number | null;
+  geocode_source?: string | null;
 };
 
 // Kakao Maps SDK는 공식 npm 타입 패키지가 없어 window 전역에 최소한의 타입만 선언한다.
@@ -97,7 +98,8 @@ export function CandidateMap({ runId }: { runId: string }) {
         ),
       });
 
-      const label = c.final_rank ? `${c.address} (${c.final_rank}위)` : c.address;
+      const approxLabel = c.geocode_source === "district_center" ? " · 구 중심 근사" : "";
+      const label = c.final_rank ? `${c.address} (${c.final_rank}위${approxLabel})` : `${c.address}${approxLabel}`;
       const infowindow = new kakao.maps.InfoWindow({
         content: `<div style="padding:6px 10px;font-size:12px;white-space:nowrap;">${label}</div>`,
       });
@@ -130,6 +132,9 @@ export function CandidateMap({ runId }: { runId: string }) {
         <span className="flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full bg-zinc-400" />제외 후보
         </span>
+        {candidates.some((c) => c.geocode_source === "district_center") && (
+          <span>일부 좌표는 주소 변환 실패로 구 중심을 사용했습니다.</span>
+        )}
       </div>
     </div>
   );

@@ -30,7 +30,7 @@ Tavily는 모든 분석마다 호출하지 않고, 최신/상권/개발/경쟁/�
 - 경쟁 의도 포함 시: `competitor` 추가로 최대 3회
 - 요청당 `max_results=3`, `timeout=4초`
 - 한국어로 읽기 어려운 요약은 노출하지 않음 (저장은 되지만 조회 시 필터링)
-- 결과는 Soft Score를 직접 바꾸지 않고, 최종 TOP 3 추천 근거로 Gemini 순위화에 반영
+- 결과는 Soft Score를 직접 바꾸지 않고, Gemini 최종 TOP 3 순위화 근거와 화면의 보조 인사이트로 사용
 
 ## 설치
 
@@ -62,6 +62,7 @@ NEXT_PUBLIC_SHOW_AI_RAW_REPORT=false
 | --- | --- |
 | `data/seoul_buildings.csv` | 건축물대장 후보 검색 |
 | `data/living_population.csv` | 생활인구/직장인 비율 계산 |
+| `mappings/legal_to_admin_dong.csv` | 법정동-행정동 생활인구 매칭 |
 
 DB 초기화:
 

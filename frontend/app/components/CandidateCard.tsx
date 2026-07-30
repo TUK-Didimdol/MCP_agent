@@ -3,6 +3,7 @@ type Candidate = {
   address: string;
   lat: number | null;
   lng: number | null;
+  geocode_source?: string | null;
   zone_type: string;
   pop_density: number;
   worker_ratio: number;
@@ -79,6 +80,9 @@ export function CandidateCard({ candidate }: { candidate: Candidate }) {
             지상 {candidate.floors}층
             {candidate.basement_floors != null && ` / 지하 ${candidate.basement_floors}층`}
           </Tag>
+        )}
+        {candidate.geocode_source === "district_center" && (
+          <Tag>좌표: 구 중심 근사</Tag>
         )}
       </div>
 

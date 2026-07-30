@@ -42,7 +42,10 @@ logger = logging.getLogger("mfc_agent.api")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     conn = init_db()
+    interrupted = _mark_interrupted_runs(conn)
     conn.close()
+    if interrupted:
+        logger.warning("marked %s stale processing runs as interrupted", interrupted)
     yield
 
 
@@ -114,6 +117,22 @@ def _persist_run_error(run_id: str, message: str, detail: str | None = None) -> 
     conn.close()
 
 
+def _mark_interrupted_runs(conn: sqlite3.Connection) -> int:
+    cur = conn.execute(
+        """
+        UPDATE runs
+        SET status = 'error',
+            error_message = '서버 재시작으로 중단된 분석입니다. 다시 실행해 주세요.',
+            error_detail = COALESCE(error_detail, 'Interrupted during server startup cleanup.'),
+            completed_at = datetime('now','localtime'),
+            updated_at = datetime('now','localtime')
+        WHERE status = 'processing'
+        """
+    )
+    conn.commit()
+    return cur.rowcount
+
+
 def _create_run(run_id: str, query: str) -> None:
     conn = sqlite3.connect(DB_PATH)
     conn.execute("PRAGMA busy_timeout=5000")
@@ -159,7 +178,8 @@ def _fetch_top3(run_id: str) -> list[dict]:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""
-        SELECT final_rank, address, lat, lng, zone_type, pop_density, worker_ratio,
+        SELECT final_rank, address, district, adm_dong, lat, lng, geocode_source,
+               zone_type, pop_density, worker_ratio,
                floor_area, floors, basement_floors, soft_score, final_reason
         FROM candidates
         WHERE run_id = ? AND final_rank IS NOT NULL
@@ -175,7 +195,8 @@ def _fetch_all_candidates(run_id: str) -> list[dict]:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""
-        SELECT address, lat, lng, zone_type, pop_density, worker_ratio,
+        SELECT address, district, adm_dong, lat, lng, geocode_source,
+               zone_type, pop_density, worker_ratio,
                floor_area, floors, basement_floors, soft_score, final_rank
         FROM candidates
         WHERE run_id = ? AND lat IS NOT NULL AND lng IS NOT NULL
@@ -202,7 +223,6 @@ def _run_in_background(query: str, run_id: str) -> None:
         logger.exception("analysis failed: run_id=%s", run_id)
         _persist_run_error(run_id, message, detail)
         _set_job(run_id, status="error", error=message)
-
 
 # ════════════════════════════════════════════════════════════
 # IP당 분당 요청 수 제한 (Gemini/Tavily 비용 보호)
@@ -242,7 +262,7 @@ def analyze(req: AnalyzeRequest, request: Request):
 
     run_id = str(uuid.uuid4())[:8]
     _create_run(run_id, query)
-    _set_job(run_id, status="processing")
+    _set_job(run_id, status="processing", query=query)
     threading.Thread(target=_run_in_background, args=(query, run_id), daemon=True).start()
     return AnalyzeAcceptedResponse(run_id=run_id)
 

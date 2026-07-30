@@ -37,8 +37,11 @@ def init_db():
         run_id          TEXT    NOT NULL,
         industry        TEXT    NOT NULL,
         address         TEXT    NOT NULL,
+        district        TEXT,
+        adm_dong        TEXT,
         lat             REAL,
         lng             REAL,
+        geocode_source  TEXT,
         zone_type       TEXT,
         pop_density     REAL,
         elderly_ratio   REAL,
@@ -60,6 +63,9 @@ def init_db():
         ("floors", "INTEGER"),
         ("basement_floors", "INTEGER"),
         ("final_reason", "TEXT"),
+        ("district", "TEXT"),
+        ("adm_dong", "TEXT"),
+        ("geocode_source", "TEXT"),
     ]:
         try:
             cur.execute(f"ALTER TABLE candidates ADD COLUMN {col} {typedef}")

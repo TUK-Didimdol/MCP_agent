@@ -21,6 +21,7 @@ type AdditionalCandidate = Omit<
   "final_rank" | "final_reason" | "pop_density" | "worker_ratio" | "floor_area" | "floors" | "basement_floors"
 > & {
   final_rank: number | null;
+  geocode_source?: string | null;
   pop_density?: number | null;
   worker_ratio?: number | null;
   floor_area?: number | null;
@@ -191,6 +192,11 @@ function AdditionalCandidates({ runId }: { runId: string }) {
               {formatFloorArea(candidate.floor_area) && (
                 <span className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--muted)]">
                   {formatFloorArea(candidate.floor_area)}
+                </span>
+              )}
+              {candidate.geocode_source === "district_center" && (
+                <span className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--muted)]">
+                  좌표: 구 중심 근사
                 </span>
               )}
               {toFiniteNumber(candidate.floors) != null && (

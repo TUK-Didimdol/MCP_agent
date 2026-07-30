@@ -43,6 +43,7 @@ TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 # ── 데이터 파일 경로 ──────────────────────────────────────────
 BUILDINGS_FILE  = _project_path("data/seoul_buildings.csv")
 POPULATION_FILE = _project_path("data/living_population.csv")
+LEGAL_DONG_MAPPING_FILE = _project_path("mappings/legal_to_admin_dong.csv")
 RESULTS_DIR     = _project_path("results")
 
 # ── 에이전트 파라미터 ─────────────────────────────────────────

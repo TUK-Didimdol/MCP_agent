@@ -145,7 +145,9 @@ def collect_and_filter(args: dict, run_id: str) -> str:
         "top10": [{
             "run_id":          run_id,
             "address":         c["address"],
+            "district":        c.get("district", ""),
             "adm_dong":        c.get("adm_dong", ""),
+            "geocode_source":   c.get("geocode_source"),
             "zone_type":       c.get("zone_type", ""),
             "pop_density":     round(c.get("pop_density", 0)),
             "worker_ratio":    round(c.get("worker_ratio", 0), 3),
