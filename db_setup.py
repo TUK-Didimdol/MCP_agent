@@ -173,10 +173,28 @@ def init_db():
     )
     """)
 
+    # ── 9. web_insights ───────────────────────────────────────
+    # Tavily 검색 결과를 run_id 단위로 저장한다. 후보 점수 산정에는 직접 섞지 않고,
+    # 최종 순위화 프롬프트와 프론트의 "최신 웹 인사이트" 섹션에서 보조 근거로 사용한다.
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS web_insights (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id       TEXT NOT NULL,
+        district     TEXT,
+        adm_dong     TEXT,
+        intent       TEXT NOT NULL,
+        query        TEXT NOT NULL,
+        summary      TEXT,
+        sources      TEXT NOT NULL DEFAULT '[]',
+        error        TEXT,
+        created_at   TEXT DEFAULT (datetime('now','localtime'))
+    )
+    """)
+
     conn.commit()
     seed_districts(conn)
     migrate_filter_rules(conn)
-    print("✓ 테이블 생성 완료 (8개)")
+    print("✓ 테이블 생성 완료 (9개)")
     return conn
 
 

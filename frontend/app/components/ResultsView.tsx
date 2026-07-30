@@ -5,6 +5,7 @@ import ReactMarkdown from "react-markdown";
 import { CandidateCard, type Candidate } from "./CandidateCard";
 import { CandidateMap } from "./CandidateMap";
 import { RejectedList } from "./RejectedList";
+import { WebInsights } from "./WebInsights";
 
 type Props = {
   runId: string;
@@ -36,6 +37,8 @@ export function ResultsView({ runId, top3, result }: Props) {
           <CandidateCard key={c.address} candidate={c} />
         ))}
       </div>
+
+      <WebInsights runId={runId} />
 
       <RejectedList runId={runId} />
 

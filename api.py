@@ -25,7 +25,7 @@ from pydantic import BaseModel
 from config import DB_PATH
 from db_setup import init_db
 from agent import run_agent, validate_query, QueryValidationError
-from tools.web import get_rejection_log
+from tools.web import get_rejection_log, get_web_insights
 
 
 @asynccontextmanager
@@ -202,6 +202,12 @@ def list_analyses(limit: int = 20):
 def get_candidates(run_id: str):
     """지도 시각화용 — 이번 분석에서 수집된 모든 후보의 좌표를 반환한다."""
     return {"candidates": _fetch_all_candidates(run_id)}
+
+
+@app.get("/analyze/{run_id}/insights")
+def get_insights(run_id: str):
+    """Tavily 기반 최신 상권·개발·경쟁 인사이트를 반환한다."""
+    return {"insights": get_web_insights(run_id)}
 
 
 @app.get("/analyze/{run_id}/rejections")

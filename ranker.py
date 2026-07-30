@@ -10,6 +10,7 @@ import json
 from google import genai
 
 from config import DB_PATH, GEMINI_MODEL
+from tools.web import get_web_insights
 from utils import gemini_with_retry
 
 client = genai.Client(api_key=os.getenv("GEMINI_API_KEY", "YOUR_GEMINI_API_KEY"))
@@ -21,7 +22,23 @@ MFC_CONTEXT = (
 )
 
 
-def _build_prompt(candidates: list[dict], industry: str) -> str:
+def _format_web_insights(insights: list[dict]) -> str:
+    if not insights:
+        return "수집된 웹 인사이트 없음"
+    lines = []
+    for item in insights[:9]:
+        area = " ".join(part for part in (item.get("district"), item.get("adm_dong")) if part)
+        sources = item.get("sources") or []
+        source_text = ", ".join(sources[:2]) if sources else "출처 없음"
+        summary = item.get("summary") or item.get("error") or "요약 없음"
+        lines.append(
+            f"- [{item.get('intent', 'general')}] {area or '지역 미상'}: {summary}\n"
+            f"  출처: {source_text}"
+        )
+    return "\n".join(lines)
+
+
+def _build_prompt(candidates: list[dict], industry: str, web_insights: list[dict] | None = None) -> str:
     cand_lines = []
     for i, c in enumerate(candidates, 1):
         worker = c.get("worker_ratio")
@@ -40,6 +57,7 @@ def _build_prompt(candidates: list[dict], industry: str) -> str:
         cand_lines.append(line)
 
     candidates_text = "\n".join(cand_lines)
+    web_insights_text = _format_web_insights(web_insights or [])
 
     return f"""당신은 소상공인 창업 입지 분석 전문가입니다.
 
@@ -52,9 +70,12 @@ def _build_prompt(candidates: list[dict], industry: str) -> str:
 [후보지 목록 (Soft Filter 점수 상위 {len(candidates)}개)]
 {candidates_text}
 
+[최신 웹 인사이트]
+{web_insights_text}
+
 [요청]
 위 후보지를 종합적으로 검토하여 TOP 3를 선정하고 각각의 추천 이유를 작성해주세요.
-수치 점수 외에 업종 특성을 고려한 정성적 판단을 포함해주세요.
+수치 점수 외에 업종 특성과 최신 웹 인사이트를 고려한 정성적 판단을 포함해주세요.
 
 주의:
 - 지번 번호(예: '123-45') 자체는 입지의 장단점과 무관한 단순 식별자입니다.
@@ -102,7 +123,9 @@ def rank_candidates(
 
     print(f"\n[Gemini 순위화] '{industry}' 후보 {len(top_candidates)}개 분석 중...")
 
-    prompt   = _build_prompt(top_candidates, industry)
+    run_id = candidates[0].get("run_id") if candidates else None
+    web_insights = get_web_insights(run_id) if run_id else []
+    prompt   = _build_prompt(top_candidates, industry, web_insights)
     response = gemini_with_retry(
         client.models.generate_content,
         model=GEMINI_MODEL,
@@ -130,7 +153,6 @@ def rank_candidates(
     result["raw_response"] = raw
 
     # DB final_rank 업데이트
-    run_id = candidates[0].get("run_id") if candidates else None
     conn   = sqlite3.connect(db_path)
     cur    = conn.cursor()
     for item in result.get("top3", []):

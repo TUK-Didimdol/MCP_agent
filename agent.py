@@ -28,6 +28,7 @@ from ranker import rank_candidates
 from notifier import notify
 from run_overrides import clear_overrides
 from tools import TOOL_DECLARATIONS, TOOL_REGISTRY
+from tools.web import collect_web_insights_for_candidates
 
 
 client = genai.Client(api_key=os.getenv("GEMINI_API_KEY", "YOUR_KEY"))
@@ -118,7 +119,9 @@ MFC는 소형 물류 거점으로, 아래 두 축으로 입지를 평가한다.
      · "창고시설만" → allowed_usages=["창고시설"]
      · "창고·근린생활시설" → allowed_usages=["창고시설","근린생활시설"]
    - 건물 구조/연도/용도 조건은 adjust_filter_rules가 아닌 search_buildings 파라미터로 처리한다.
-4. search_web — 상권 트렌드·경쟁사 동향이 판단에 필요하다고 판단될 때만 호출. 매 분석마다 호출하지 않는다.
+4. search_web — 상권 트렌드·개발 호재·경쟁사 동향이 판단에 필요하다고 판단될 때만 호출. 매 분석마다 호출하지 않는다.
+   - 가능하면 query를 자유 작성하기보다 district, adm_dong, intent(trend|development|competitor|risk)를 전달한다.
+   - search_web은 한 분석에서 최대 2회까지만 호출한다. 경쟁사 동향을 사용자가 명시한 경우에만 3회까지 허용한다.
 5. collect_and_filter — 후보 건물 데이터 수집 및 점수화. passed_count 확인 후 재시도 여부 결정.
 
 ## 후보 부족 시 자기 수정 전략
@@ -266,6 +269,9 @@ def run_agent(
             final_text = "최대 스텝 초과."
             print(f"  ⚠  MAX_STEPS({MAX_STEPS}) 도달")
 
+        if on_step:
+            on_step("web_insights")
+        collect_web_insights_for_candidates(query, last_top10, run_id)
         if on_step:
             on_step("ranking")
         rank_result = rank_candidates(last_top10, "MFC") if last_top10 else {"top3": []}
