@@ -11,6 +11,7 @@ run_agent()는 Gemini ReAct 루프 때문에 짧으면 10초, 길면 1분 넘게
 """
 
 import json
+import sqlite3
 import threading
 import time
 import uuid
@@ -20,6 +21,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from config import DB_PATH
 from agent import run_agent, validate_query, QueryValidationError
 from tools.web import get_rejection_log
 
@@ -67,10 +69,26 @@ def _get_job(run_id: str) -> dict | None:
         return dict(job) if job is not None else None
 
 
+def _fetch_top3(run_id: str) -> list[dict]:
+    """rank_candidates()가 채운 final_rank/final_reason을 프론트가 카드로 그릴 수 있는
+    구조화된 형태로 가져온다. result(마크다운 텍스트)만으로는 신뢰성 있게 파싱할 수 없다."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("""
+        SELECT final_rank, address, zone_type, pop_density, worker_ratio,
+               floor_area, floors, basement_floors, soft_score, final_reason
+        FROM candidates
+        WHERE run_id = ? AND final_rank IS NOT NULL
+        ORDER BY final_rank
+    """, (run_id,)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
 def _run_in_background(query: str, run_id: str) -> None:
     try:
         result = run_agent(query, run_id=run_id)
-        _set_job(run_id, status="done", result=result)
+        _set_job(run_id, status="done", result=result, top3=_fetch_top3(run_id))
     except QueryValidationError as e:
         _set_job(run_id, status="error", error=str(e))
     except Exception as e:
@@ -100,7 +118,8 @@ def _check_rate_limit(client_ip: str) -> bool:
 # ════════════════════════════════════════════════════════════
 @app.post("/analyze", response_model=AnalyzeAcceptedResponse, status_code=202)
 def analyze(req: AnalyzeRequest, request: Request):
-    if not _check_rate_limit(request.client.host):
+    client_ip = request.client.host if request.client else "unknown"
+    if not _check_rate_limit(client_ip):
         raise HTTPException(status_code=429, detail="요청이 너무 많습니다. 잠시 후 다시 시도해주세요.")
 
     try:

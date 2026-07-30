@@ -135,9 +135,9 @@ def rank_candidates(
     cur    = conn.cursor()
     for item in result.get("top3", []):
         cur.execute("""
-            UPDATE candidates SET final_rank = ?
+            UPDATE candidates SET final_rank = ?, final_reason = ?
             WHERE address = ? AND industry = ? AND (run_id = ? OR ? IS NULL)
-        """, (item["rank"], item["address"], industry, run_id, run_id))
+        """, (item["rank"], item.get("reason", ""), item["address"], industry, run_id, run_id))
     conn.commit()
     conn.close()
 

@@ -44,6 +44,7 @@ def init_db():
         soft_score      REAL,
         hard_pass       INTEGER DEFAULT 1,
         final_rank      INTEGER,
+        final_reason    TEXT,               -- Gemini 최종 순위화 사유 (rank_candidates가 채움)
         created_at      TEXT    DEFAULT (datetime('now','localtime'))
     )
     """)
@@ -53,6 +54,7 @@ def init_db():
         ("floor_area", "REAL"),
         ("floors", "INTEGER"),
         ("basement_floors", "INTEGER"),
+        ("final_reason", "TEXT"),
     ]:
         try:
             cur.execute(f"ALTER TABLE candidates ADD COLUMN {col} {typedef}")
@@ -159,6 +161,7 @@ def init_db():
 
     conn.commit()
     seed_districts(conn)
+    migrate_filter_rules(conn)
     print("✓ 테이블 생성 완료 (7개)")
     return conn
 
@@ -210,8 +213,8 @@ def seed_filter_rules(conn):
     """MFC Soft Filter 초기 데이터 삽입"""
     cur = conn.cursor()
 
-    # 기존 데이터 초기화 (재실행 안전)
-    cur.execute("DELETE FROM filter_rules")
+    # 기존 MFC 룰 초기화 (재실행 안전)
+    cur.execute("DELETE FROM filter_rules WHERE industry = 'MFC'")
 
     rules = [
         # ── MFC Hard Filter ───────────────────────────────────
@@ -260,6 +263,23 @@ def seed_filter_rules(conn):
 
     conn.commit()
     print(f"✓ filter_rules {len(rules)}개 삽입 완료")
+
+
+def migrate_filter_rules(conn):
+    """
+    기존 DB가 임대료 기반 룰을 갖고 있으면 현재 코드와 맞는 기본 룰로 갱신한다.
+    rent_ratio는 후보 수집 결과에 더 이상 존재하지 않아 남아 있으면 점수를 왜곡한다.
+    """
+    cur = conn.cursor()
+    fields = {
+        row[0] for row in cur.execute(
+            "SELECT field FROM filter_rules WHERE industry = 'MFC'"
+        )
+    }
+    expected = {"zone_type", "pop_density", "worker_ratio", "elderly_ratio"}
+
+    if not fields or "rent_ratio" in fields or not expected.issubset(fields):
+        seed_filter_rules(conn)
 
 
 def print_summary(conn):
