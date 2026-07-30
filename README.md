@@ -1,132 +1,139 @@
 # MFC 입지 최적화 에이전트
 
-서울 내 MFC(Micro Fulfillment Center) 최적 입지를 분석하는 AI 에이전트입니다.  
-Gemini 2.5 Flash + ReAct 패턴으로 건물 탐색 → 데이터 수집 → 필터링 → 순위화까지 자동으로 수행합니다.
+서울 지역 MFC(Micro Fulfillment Center) 후보지를 건축물대장, 생활인구, 최신 웹 인사이트로 분석하는 AI 도구입니다. 백엔드는 Gemini ReAct 에이전트와 FastAPI, 프론트엔드는 Next.js로 구성되어 있습니다.
 
 ## 주요 기능
 
-- **건물 탐색**: 서울시 건축물대장 CSV에서 연면적·층수·용도 조건으로 후보 발굴
-- **Hard Filter**: 주거 전용 건물(단독주택·공동주택 등) 자동 제외
-- **Soft Filter**: 유동인구·직장인 비율·노인 비율을 가중치 점수로 평가
-- **웹 검색**: Tavily API로 상권 트렌드·개발 호재 실시간 수집
-- **인접 구 확장**: 후보 부족 시 인접 자치구로 자동 탐색 범위 확대
-- **결과 저장**: `results/` 폴더에 분석 리포트 텍스트 파일 저장
+- 자치구/행정동과 세부 조건으로 건축물대장 후보 건물 검색
+- 연면적, 층수, 지하층, 건축연도, 건물 용도 조건 반영
+- MFC 부적합 용도 Hard Filter, 생활인구/직장인 비율 기반 Soft Score 평가
+- 분석 요청 비동기 처리와 `run_id` 기반 결과 조회
+- Tavily 기반 최신 상권/개발/경쟁 인사이트 수집
+- TOP 3 추천, 지도, 탈락 사유, 최근 분석 이력, 지역 비교 화면 제공
 
-## 기술 스택
+## 후보 발굴 기준
 
-| 구분 | 내용 |
-|---|---|
-| AI 모델 | Gemini 2.5 Flash (ReAct 패턴) |
-| 데이터 | 서울시 건축물대장, 생활인구 (전부 로컬 CSV, `data/` 폴더에 수동 배치) |
-| API | Gemini API, Kakao Local API, Tavily Search API |
-| DB | SQLite |
-| 런타임 | Python 3.11+ |
+초기 후보는 `tools/buildings.py`의 `search_buildings`가 건축물대장 CSV에서 찾습니다.
+
+- 기본 최소 연면적은 `config.py`의 `DEFAULT_MIN_FLOOR_AREA`를 사용합니다.
+- 화면에서 입력한 연면적, 층수, 지하층, 건축연도, 용도 조건이 있으면 우선 적용합니다.
+- 별도 허용 용도를 지정하지 않으면 주거 전용 등 MFC에 맞지 않는 용도는 제외합니다.
+- 필터 통과 건물 중 연면적이 큰 순서로 샘플링하고 주소 중복을 제거합니다.
+
+## Tavily 사용 방식
+
+Tavily는 모든 분석마다 호출하지 않고, 최신/상권/개발/경쟁/트렌드 같은 의도가 있거나 후보 간 점수 차이가 작을 때만 사용합니다.
+
+- 기본 자동 호출: `trend`, `development` 최대 2회
+- 경쟁 의도 포함 시: `competitor` 추가로 최대 3회
+- 요청당 `max_results=3`, `timeout=4초`
+- 한국어로 읽기 어려운 요약은 저장/노출하지 않음
+- 결과는 Soft Score를 직접 바꾸지 않고, 최종 TOP 3 추천 근거로 Gemini 순위화에 반영
 
 ## 설치
 
-```bash
-git clone https://github.com/ryeoeunn/MCP_agent.git
-cd MCP_agent
-
+```powershell
 python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-## 환경 변수 설정
+루트에 `.env`를 만듭니다.
 
-`.env.example`을 복사해 `.env`를 만들고 API 키를 입력합니다.
-
-```bash
-cp .env.example .env
+```env
+KAKAO_REST_KEY=your_kakao_rest_api_key_here
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-2.5-flash-lite
+TAVILY_API_KEY=your_tavily_api_key_here
 ```
 
-| 변수 | 발급처 |
-|---|---|
-| `KAKAO_REST_KEY` | [Kakao Developers](https://developers.kakao.com) |
-| `GEMINI_API_KEY` | [Google AI Studio](https://aistudio.google.com) |
-| `TAVILY_API_KEY` | [Tavily](https://tavily.com) |
+`TAVILY_API_KEY`는 선택값입니다. 없으면 최신 웹 인사이트만 생략됩니다.
 
-## 데이터 파일 준비
+필요 CSV는 `data/` 폴더에 둡니다.
 
-아래 파일을 `data/` 폴더에 배치합니다.
+| 파일 | 용도 |
+| --- | --- |
+| `data/seoul_buildings.csv` | 건축물대장 후보 검색 |
+| `data/living_population.csv` | 생활인구/직장인 비율 계산 |
 
-| 파일 | 출처 |
-|---|---|
-| `data/seoul_buildings.csv` | 서울시 건축물대장 (공공데이터포털) |
-| `data/living_population.csv` | 서울 생활인구 (서울 열린데이터광장) |
+DB 초기화:
 
-## DB 초기화
+```powershell
+.\.venv\Scripts\python.exe db_setup.py
+```
 
-```bash
-python db_setup.py
+프론트엔드 설치:
+
+```powershell
+cd frontend
+npm install
+```
+
+`frontend/.env.local`:
+
+```env
+NEXT_PUBLIC_API_URL=http://localhost:8000
+NEXT_PUBLIC_KAKAO_JS_KEY=your_kakao_javascript_key_here
 ```
 
 ## 실행
 
-### 대화형 모드
+백엔드:
 
-```bash
-python agent.py
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn api:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-```
-질문: 강남구 MFC 후보 찾아줘
-질문: 연면적 500㎡ 이상으로 마포구 분석해줘
-질문: 후보 없으면 인접 구까지 넓혀서 역삼1동 분석해줘
-```
+프론트엔드:
 
-### 단일 쿼리 모드
-
-```bash
-python agent.py --query "강남구 MFC 후보 찾아줘"
+```powershell
+cd frontend
+npm run dev
 ```
 
-## 프로젝트 구조
+브라우저에서 `http://localhost:3000`을 엽니다.
 
+(참고) CLI 실행:
+
+```powershell
+.\.venv\Scripts\python.exe agent.py --query "강남구 MFC 후보 찾아줘"
 ```
+
+## API
+
+| 메서드 | 경로 | 설명 |
+| --- | --- | --- |
+| `POST` | `/analyze` | 분석 시작, `run_id` 반환 |
+| `GET` | `/analyze/{run_id}` | 분석 상태와 TOP 3 조회 |
+| `GET` | `/analyses` | 최근 분석 이력 |
+| `GET` | `/analyze/{run_id}/candidates` | 지도용 후보 좌표 |
+| `GET` | `/analyze/{run_id}/insights` | Tavily 인사이트 |
+| `GET` | `/analyze/{run_id}/rejections` | 탈락 사유 |
+| `GET` | `/health` | 서버 상태 |
+
+## 구조
+
+```text
 MCP_agent/
-├── agent.py          # 에이전트 진입점 (ReAct 루프)
-├── config.py         # 전역 상수
-├── collector.py      # 데이터 수집 (좌표 변환, 인구)
-├── districts.py      # 자치구 지리 데이터 조회 (인접구·BBOX)
-├── hard_filter.py    # Hard Filter (즉시 제외)
-├── soft_filter.py    # Soft Filter (가중 점수화)
-├── ranker.py         # Gemini 최종 순위화
-├── notifier.py       # 결과 출력 및 파일 저장
-├── db_setup.py       # DB 초기화 및 필터 룰·지역 데이터 시드
-├── run_overrides.py  # 분석(run_id)별 filter_rules 임시 조정 저장소
-├── utils.py          # 공통 유틸 (CSV 인코딩, Gemini 재시도)
-├── tools/
-│   ├── buildings.py      # search_buildings 툴
-│   ├── filter_rules.py   # load/adjust_filter_rules 툴
-│   ├── pipeline.py       # collect_and_filter 툴
-│   └── web.py            # search_web, expand_search_area, get_rejection_log 툴
-└── data/             # 입력 데이터 (gitignore)
+├─ agent.py              # Gemini ReAct 에이전트
+├─ api.py                # FastAPI 서버
+├─ db_setup.py           # SQLite 스키마/시드
+├─ collector.py          # 좌표/생활인구 수집
+├─ hard_filter.py        # Hard Filter
+├─ soft_filter.py        # Soft Score
+├─ ranker.py             # 최종 TOP 3 순위화
+├─ tools/
+│  ├─ buildings.py       # 건축물대장 후보 검색
+│  ├─ pipeline.py        # 후보 수집/필터링
+│  └─ web.py             # Tavily/탈락 로그/인접구 확장
+└─ frontend/             # Next.js UI
 ```
 
-## 에이전트 동작 흐름
+## 검증
 
+```powershell
+.\.venv\Scripts\python.exe -m compileall agent.py api.py db_setup.py ranker.py tools
+cd frontend
+npm run lint
+npm run build
 ```
-load_filter_rules
-       ↓
-(조건 있으면) adjust_filter_rules
-       ↓
-search_buildings
-       ↓
-(필요 시) search_web
-       ↓
-collect_and_filter
-       ↓
-passed_count < 3 → relax_threshold 재시도
-                → expand_search_area 후 재탐색
-       ↓
-Gemini 최종 순위화 → 결과 저장
-```
-
-## 향후 확장 가능성
-
-**임대료**: 부동산 API로 매물 단위 데이터를
-확보하면, `collector.py`에 임대료 조회 함수를 추가하고 `db_setup.py`에
-`rent_ratio` soft filter 룰을 등록하는 방식으로 확장할 수 있다.
