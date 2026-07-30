@@ -45,6 +45,35 @@ class QueryValidationError(Exception):
     pass
 
 
+class GeminiEmptyResponseError(Exception):
+    """Gemini가 candidate는 반환했지만 content가 비어 있을 때 (안전 차단, 빈 finish_reason 등)."""
+    pass
+
+
+def _generate_content_with_guard(call, *, max_empty_retries: int = 1, **kwargs):
+    """
+    Gemini 응답의 candidates[0].content가 None인 경우를 방어한다.
+    (동시 요청 부하 상황에서 안전 차단·빈 finish_reason 등으로 관측됨)
+    한 번 재시도 후에도 비어 있으면 AttributeError 대신 명확히 잡을 수 있는
+    GeminiEmptyResponseError를 발생시켜 run이 "error" 상태로 정상 종료되게 한다.
+    """
+    finish_reason = None
+    for attempt in range(max_empty_retries + 1):
+        response = _gemini_with_retry(call, **kwargs)
+        if not response.candidates:
+            finish_reason = None
+        else:
+            content = response.candidates[0].content
+            finish_reason = getattr(response.candidates[0], "finish_reason", None)
+            if content is not None and content.parts is not None:
+                return content
+        if attempt < max_empty_retries:
+            print(f"  ⚠  Gemini 응답에 content가 없음 (finish_reason={finish_reason}) — 재시도")
+    raise GeminiEmptyResponseError(
+        f"Gemini가 빈 응답을 반환했습니다 (finish_reason={finish_reason})"
+    )
+
+
 def validate_query(query: str) -> str:
     query = query.strip()
     if not query:
@@ -161,13 +190,12 @@ def run_agent(
             step += 1
             print(f"\n  [Step {step}] Gemini 판단 중...")
 
-            response = _gemini_with_retry(
+            content = _generate_content_with_guard(
                 client.models.generate_content,
                 model=GEMINI_MODEL,
                 contents=messages,
                 config=config,
             )
-            content = response.candidates[0].content
             messages.append(types.Content(role="model", parts=content.parts))
 
             thought_parts = [p.text for p in content.parts
