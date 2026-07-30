@@ -15,6 +15,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager
 from collections import defaultdict
 
 from fastapi import FastAPI, HTTPException, Request
@@ -22,10 +23,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from config import DB_PATH
+from db_setup import init_db
 from agent import run_agent, validate_query, QueryValidationError
 from tools.web import get_rejection_log
 
-app = FastAPI(title="MFC 입지 최적화 에이전트 API")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    conn = init_db()
+    conn.close()
+    yield
+
+
+app = FastAPI(title="MFC 입지 최적화 에이전트 API", lifespan=lifespan)
 
 # 프론트엔드 도메인이 정해지면 allow_origins를 그 도메인으로 좁힌다.
 app.add_middleware(

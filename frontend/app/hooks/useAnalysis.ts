@@ -35,13 +35,21 @@ export function useAnalysis(runId: string | null): AnalysisState {
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+
     if (!runId) {
-      setState(INITIAL_STATE);
-      return;
+      queueMicrotask(() => {
+        if (!cancelled) setState(INITIAL_STATE);
+      });
+      return () => {
+        cancelled = true;
+        if (intervalRef.current) clearInterval(intervalRef.current);
+      };
     }
 
-    let cancelled = false;
-    setState({ ...INITIAL_STATE, status: "processing" });
+    queueMicrotask(() => {
+      if (!cancelled) setState({ ...INITIAL_STATE, status: "processing" });
+    });
 
     async function poll() {
       try {

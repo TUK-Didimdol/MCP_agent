@@ -50,6 +50,30 @@ export default function Home() {
     }
   }
 
+  function headerText(): { title: string; subtitle: string } {
+    if (wizardStep === "mode") {
+      return {
+        title: "어느 방식으로 MFC 입지를 분석할까요?",
+        subtitle: "지역 하나를 깊이 분석할지, 여러 구를 나란히 비교할지 선택하세요.",
+      };
+    }
+    if (wizardStep === "district") {
+      return mode === "single"
+        ? {
+            title: "분석할 구를 선택하세요",
+            subtitle: "선택한 구에서 조건에 맞는 MFC 후보지를 찾아 순위를 매깁니다.",
+          }
+        : {
+            title: `비교할 구를 최대 ${MAX_COMPARE}개 선택하세요`,
+            subtitle: "선택한 구들의 분석 결과를 한 화면에서 나란히 비교합니다.",
+          };
+    }
+    return {
+      title: "세부 조건을 설정하세요",
+      subtitle: "조건을 클릭해 상세 입력을 펼칠 수 있습니다.",
+    };
+  }
+
   async function handleSubmit() {
     if (!mode || districts.length === 0 || submitting) return;
     setSubmitting(true);
@@ -81,10 +105,10 @@ export default function Home() {
 
       <main className="mx-auto max-w-3xl px-4 py-10">
         <h1 className="text-xl font-semibold text-[var(--foreground)] mb-1">
-          어느 지역의 MFC 입지를 분석할까요?
+          {headerText().title}
         </h1>
         <p className="text-sm text-[var(--muted)] mb-8">
-          단계별로 모드와 지역, 조건을 선택하면 건물 탐색부터 순위화까지 자동으로 진행합니다.
+          {headerText().subtitle}
         </p>
 
         {wizardStep === "mode" && (
@@ -118,9 +142,6 @@ export default function Home() {
 
         {wizardStep === "district" && mode && (
           <div>
-            <p className="text-sm font-medium text-[var(--foreground)] mb-4">
-              {mode === "single" ? "분석할 구를 선택하세요" : `비교할 구를 최대 ${MAX_COMPARE}개 선택하세요`}
-            </p>
             <DistrictPicker
               mode={mode}
               max={mode === "multi" ? MAX_COMPARE : undefined}

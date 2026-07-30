@@ -44,7 +44,7 @@ const RANK_COLOR: Record<number, string> = {
 export function CandidateMap({ runId }: { runId: string }) {
   const mapRef = useRef<HTMLDivElement>(null);
   const [sdkLoaded, setSdkLoaded] = useState(false);
-  const [sdkFailed, setSdkFailed] = useState(false);
+  const [sdkFailed, setSdkFailed] = useState(!KAKAO_KEY);
   const [candidates, setCandidates] = useState<MapCandidate[]>([]);
 
   useEffect(() => {
@@ -56,11 +56,10 @@ export function CandidateMap({ runId }: { runId: string }) {
 
   useEffect(() => {
     if (!KAKAO_KEY) {
-      setSdkFailed(true);
       return;
     }
     if (window.kakao?.maps) {
-      setSdkLoaded(true);
+      queueMicrotask(() => setSdkLoaded(true));
       return;
     }
     const script = document.createElement("script");

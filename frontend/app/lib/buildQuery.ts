@@ -6,6 +6,8 @@
 
 export type Priority = "none" | "demand" | "worker";
 
+export const EXTRA_NOTES_MAX_LEN = 120;
+
 export type Conditions = {
   minFloorArea: number | null;
   maxFloorArea: number | null;
@@ -15,6 +17,7 @@ export type Conditions = {
   minBuildYear: number | null;
   allowedUsages: string[];
   priority: Priority;
+  extraNotes: string;
 };
 
 export const EMPTY_CONDITIONS: Conditions = {
@@ -26,6 +29,7 @@ export const EMPTY_CONDITIONS: Conditions = {
   minBuildYear: null,
   allowedUsages: [],
   priority: "none",
+  extraNotes: "",
 };
 
 export function buildQuery(district: string, cond: Conditions): string {
@@ -66,5 +70,8 @@ export function buildQuery(district: string, cond: Conditions): string {
   }
 
   const conditionText = parts.length > 0 ? `${parts.join(", ")}으로 ` : "";
-  return `${district} MFC 후보 찾아줘. ${conditionText}분석해줘.`;
+  const query = `${district} MFC 후보 찾아줘. ${conditionText}분석해줘.`;
+
+  const extraNotes = cond.extraNotes.trim();
+  return extraNotes ? `${query} ${extraNotes}` : query;
 }
