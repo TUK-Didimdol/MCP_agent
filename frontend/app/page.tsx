@@ -1,113 +1,78 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { Header } from "./components/Header";
-import { ProcessingState } from "./components/ProcessingState";
-import { ResultsView } from "./components/ResultsView";
-import type { Candidate } from "./components/CandidateCard";
+import { DistrictPicker } from "./components/DistrictPicker";
+import { ConditionPanel } from "./components/ConditionPanel";
+import { EMPTY_CONDITIONS, buildQuery, type Conditions } from "./lib/buildQuery";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const MAX_COMPARE = 3;
 
-type JobStatus = "idle" | "processing" | "done" | "error";
+type Mode = "single" | "multi";
+type WizardStep = "mode" | "district" | "conditions";
 
-const EXAMPLES = [
-  "강남구 MFC 후보 찾아줘",
-  "연면적 500㎡ 이상으로 마포구 분석해줘",
-  "수요 밀도 최우선으로 구로구 MFC 찾아줘",
-];
+async function requestAnalysis(query: string): Promise<string> {
+  const res = await fetch(`${API_URL}/analyze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || "요청을 처리할 수 없습니다.");
+  }
+  const { run_id } = await res.json();
+  return run_id as string;
+}
 
 export default function Home() {
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<JobStatus>("idle");
-  const [step, setStep] = useState<string | undefined>(undefined);
-  const [runId, setRunId] = useState<string | null>(null);
-  const [result, setResult] = useState<string | null>(null);
-  const [top3, setTop3] = useState<Candidate[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const router = useRouter();
+  const [wizardStep, setWizardStep] = useState<WizardStep>("mode");
+  const [mode, setMode] = useState<Mode | null>(null);
+  const [districts, setDistricts] = useState<string[]>([]);
+  const [conditions, setConditions] = useState<Conditions>(EMPTY_CONDITIONS);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-    };
-  }, []);
+  function chooseMode(m: Mode) {
+    setMode(m);
+    setDistricts([]);
+    setWizardStep("district");
+  }
 
-  function stopPolling() {
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
+  function goBack() {
+    if (wizardStep === "conditions") setWizardStep("district");
+    else if (wizardStep === "district") {
+      setWizardStep("mode");
+      setMode(null);
     }
   }
 
-  function startPolling(id: string) {
-    stopPolling();
-    pollRef.current = setInterval(async () => {
-      try {
-        const res = await fetch(`${API_URL}/analyze/${id}`);
-        if (!res.ok) {
-          setStatus("error");
-          setError("분석 상태를 확인할 수 없습니다.");
-          stopPolling();
-          return;
-        }
-        const data = await res.json();
-        if (data.status === "done") {
-          setStatus("done");
-          setResult(data.result);
-          setTop3(data.top3 || []);
-          stopPolling();
-        } else if (data.status === "error") {
-          setStatus("error");
-          setError(data.error || "분석 중 오류가 발생했습니다.");
-          stopPolling();
-        } else if (data.step) {
-          setStep(data.step);
-        }
-      } catch {
-        setStatus("error");
-        setError("서버에 연결할 수 없습니다.");
-        stopPolling();
-      }
-    }, 2000);
-  }
-
-  async function submitQuery(q: string) {
-    const trimmed = q.trim();
-    if (!trimmed || status === "processing") return;
-
-    setStatus("processing");
-    setStep(undefined);
-    setResult(null);
-    setTop3([]);
-    setError(null);
-    setRunId(null);
+  async function handleSubmit() {
+    if (!mode || districts.length === 0 || submitting) return;
+    setSubmitting(true);
+    setSubmitError(null);
 
     try {
-      const res = await fetch(`${API_URL}/analyze`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: trimmed }),
-      });
-
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        setStatus("error");
-        setError(body.detail || "요청을 처리할 수 없습니다.");
-        return;
+      if (mode === "single") {
+        const runId = await requestAnalysis(buildQuery(districts[0], conditions));
+        router.push(`/results/${runId}`);
+      } else {
+        const runIds = await Promise.all(
+          districts.map((d) => requestAnalysis(buildQuery(d, conditions)))
+        );
+        const params = new URLSearchParams({
+          ids: runIds.join(","),
+          districts: districts.join(","),
+        });
+        router.push(`/compare?${params.toString()}`);
       }
-
-      const { run_id } = await res.json();
-      setRunId(run_id);
-      startPolling(run_id);
-    } catch {
-      setStatus("error");
-      setError("서버에 연결할 수 없습니다. 백엔드가 실행 중인지 확인해주세요.");
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "서버에 연결할 수 없습니다.");
+      setSubmitting(false);
     }
-  }
-
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    submitQuery(query);
   }
 
   return (
@@ -118,55 +83,103 @@ export default function Home() {
         <h1 className="text-xl font-semibold text-[var(--foreground)] mb-1">
           어느 지역의 MFC 입지를 분석할까요?
         </h1>
-        <p className="text-sm text-[var(--muted)] mb-6">
-          자치구·행정동, 연면적·층수 조건을 자연어로 입력하면 건물 탐색부터 순위화까지
-          자동으로 진행합니다.
+        <p className="text-sm text-[var(--muted)] mb-8">
+          단계별로 모드와 지역, 조건을 선택하면 건물 탐색부터 순위화까지 자동으로 진행합니다.
         </p>
 
-        <form onSubmit={handleSubmit} className="flex gap-2 mb-3">
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="예: 강남구 MFC 후보 찾아줘"
-            disabled={status === "processing"}
-            className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-[var(--foreground)] placeholder:text-[var(--muted)] outline-none focus:ring-2 focus:ring-[var(--accent)] disabled:opacity-60"
-          />
-          <button
-            type="submit"
-            disabled={status === "processing" || !query.trim()}
-            className="rounded-xl bg-[var(--accent)] px-6 py-3 font-medium text-[var(--accent-foreground)] disabled:opacity-40 transition-opacity hover:opacity-90"
-          >
-            분석
-          </button>
-        </form>
-
-        <div className="flex flex-wrap gap-2 mb-10">
-          {EXAMPLES.map((ex) => (
+        {wizardStep === "mode" && (
+          <div className="grid gap-4 sm:grid-cols-2">
             <button
-              key={ex}
               type="button"
-              onClick={() => {
-                setQuery(ex);
-                submitQuery(ex);
-              }}
-              disabled={status === "processing"}
-              className="rounded-full border border-[var(--border)] px-3 py-1 text-sm text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--foreground)] disabled:opacity-40 transition-colors"
+              onClick={() => chooseMode("single")}
+              className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 text-left transition-colors hover:border-[var(--accent)]"
             >
-              {ex}
+              <p className="text-base font-semibold text-[var(--foreground)] mb-1">
+                지역별 MFC 분석
+              </p>
+              <p className="text-sm text-[var(--muted)]">
+                구 1곳을 선택해 상세 조건에 맞는 후보지를 분석합니다.
+              </p>
             </button>
-          ))}
-        </div>
-
-        {status === "processing" && <ProcessingState step={step} />}
-
-        {status === "error" && error && (
-          <div className="rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-300">
-            {error}
+            <button
+              type="button"
+              onClick={() => chooseMode("multi")}
+              className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 text-left transition-colors hover:border-[var(--accent)]"
+            >
+              <p className="text-base font-semibold text-[var(--foreground)] mb-1">
+                지역 간 MFC 비교
+              </p>
+              <p className="text-sm text-[var(--muted)]">
+                최대 {MAX_COMPARE}개 구를 동시에 선택해 결과를 나란히 비교합니다.
+              </p>
+            </button>
           </div>
         )}
 
-        {status === "done" && runId && <ResultsView runId={runId} top3={top3} result={result} />}
+        {wizardStep === "district" && mode && (
+          <div>
+            <p className="text-sm font-medium text-[var(--foreground)] mb-4">
+              {mode === "single" ? "분석할 구를 선택하세요" : `비교할 구를 최대 ${MAX_COMPARE}개 선택하세요`}
+            </p>
+            <DistrictPicker
+              mode={mode}
+              max={mode === "multi" ? MAX_COMPARE : undefined}
+              selected={districts}
+              onChange={setDistricts}
+            />
+            <div className="mt-8 flex justify-between">
+              <button
+                type="button"
+                onClick={goBack}
+                className="rounded-xl border border-[var(--border)] px-5 py-2.5 text-sm font-medium text-[var(--foreground)] hover:bg-[var(--surface)]"
+              >
+                이전
+              </button>
+              <button
+                type="button"
+                onClick={() => setWizardStep("conditions")}
+                disabled={districts.length === 0}
+                className="rounded-xl bg-[var(--accent)] px-6 py-2.5 text-sm font-medium text-[var(--accent-foreground)] disabled:opacity-40 transition-opacity hover:opacity-90"
+              >
+                다음
+              </button>
+            </div>
+          </div>
+        )}
+
+        {wizardStep === "conditions" && (
+          <div>
+            <p className="text-sm font-medium text-[var(--foreground)] mb-4">
+              선택한 지역: {districts.join(", ")}
+            </p>
+            <ConditionPanel conditions={conditions} onChange={setConditions} />
+
+            {submitError && (
+              <div className="mt-6 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-300">
+                {submitError}
+              </div>
+            )}
+
+            <div className="mt-8 flex justify-between">
+              <button
+                type="button"
+                onClick={goBack}
+                disabled={submitting}
+                className="rounded-xl border border-[var(--border)] px-5 py-2.5 text-sm font-medium text-[var(--foreground)] hover:bg-[var(--surface)] disabled:opacity-40"
+              >
+                이전
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={submitting}
+                className="rounded-xl bg-[var(--accent)] px-6 py-2.5 text-sm font-medium text-[var(--accent-foreground)] disabled:opacity-40 transition-opacity hover:opacity-90"
+              >
+                {submitting ? "분석 요청 중..." : "분석 시작"}
+              </button>
+            </div>
+          </div>
+        )}
       </main>
     </div>
   );
