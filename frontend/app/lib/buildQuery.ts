@@ -32,6 +32,48 @@ export const EMPTY_CONDITIONS: Conditions = {
   extraNotes: "",
 };
 
+function isPositive(value: number | null) {
+  return value == null || (Number.isFinite(value) && value > 0);
+}
+
+function isPositiveInteger(value: number | null) {
+  return value == null || (Number.isInteger(value) && value > 0);
+}
+
+export function validateConditions(cond: Conditions): string[] {
+  const errors: string[] = [];
+  const currentYear = new Date().getFullYear();
+
+  if (!isPositive(cond.minFloorArea) || !isPositive(cond.maxFloorArea)) {
+    errors.push("연면적은 0보다 큰 숫자로 입력하세요.");
+  }
+  if (
+    cond.minFloorArea != null &&
+    cond.maxFloorArea != null &&
+    cond.minFloorArea > cond.maxFloorArea
+  ) {
+    errors.push("최소 연면적은 최대 연면적보다 클 수 없습니다.");
+  }
+
+  if (!isPositiveInteger(cond.minFloors) || !isPositiveInteger(cond.maxFloors)) {
+    errors.push("층수는 1 이상의 정수로 입력하세요.");
+  }
+  if (cond.minFloors != null && cond.maxFloors != null && cond.minFloors > cond.maxFloors) {
+    errors.push("최소 지상층은 최대 지상층보다 클 수 없습니다.");
+  }
+
+  if (
+    cond.minBuildYear != null &&
+    (!Number.isInteger(cond.minBuildYear) ||
+      cond.minBuildYear < 1900 ||
+      cond.minBuildYear > currentYear)
+  ) {
+    errors.push(`건축연도는 1900년부터 ${currentYear}년 사이의 정수로 입력하세요.`);
+  }
+
+  return errors;
+}
+
 export function buildQuery(district: string, cond: Conditions): string {
   const parts: string[] = [];
 

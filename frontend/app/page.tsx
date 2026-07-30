@@ -5,7 +5,12 @@ import { useRouter } from "next/navigation";
 import { Header } from "./components/Header";
 import { DistrictPicker } from "./components/DistrictPicker";
 import { ConditionPanel } from "./components/ConditionPanel";
-import { EMPTY_CONDITIONS, buildQuery, type Conditions } from "./lib/buildQuery";
+import {
+  EMPTY_CONDITIONS,
+  buildQuery,
+  validateConditions,
+  type Conditions,
+} from "./lib/buildQuery";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const MAX_COMPARE = 3;
@@ -35,6 +40,7 @@ export default function Home() {
   const [conditions, setConditions] = useState<Conditions>(EMPTY_CONDITIONS);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const conditionErrors = validateConditions(conditions);
 
   function chooseMode(m: Mode) {
     setMode(m);
@@ -70,12 +76,16 @@ export default function Home() {
     }
     return {
       title: "세부 조건을 설정하세요",
-      subtitle: "조건을 클릭해 상세 입력을 펼칠 수 있습니다.",
+      subtitle: "숫자 조건은 비워둘 수 있고, 입력한 값은 분석 요청 전에 검증됩니다.",
     };
   }
 
   async function handleSubmit() {
     if (!mode || districts.length === 0 || submitting) return;
+    if (conditionErrors.length > 0) {
+      setSubmitError(conditionErrors[0]);
+      return;
+    }
     setSubmitting(true);
     setSubmitError(null);
 
@@ -175,6 +185,12 @@ export default function Home() {
             </p>
             <ConditionPanel conditions={conditions} onChange={setConditions} />
 
+            {conditionErrors.length > 0 && (
+              <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-300">
+                {conditionErrors[0]}
+              </div>
+            )}
+
             {submitError && (
               <div className="mt-6 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-300">
                 {submitError}
@@ -193,7 +209,7 @@ export default function Home() {
               <button
                 type="button"
                 onClick={handleSubmit}
-                disabled={submitting}
+                disabled={submitting || conditionErrors.length > 0}
                 className="rounded-xl bg-[var(--accent)] px-6 py-2.5 text-sm font-medium text-[var(--accent-foreground)] disabled:opacity-40 transition-opacity hover:opacity-90"
               >
                 {submitting ? "분석 요청 중..." : "분석 시작"}

@@ -4,8 +4,13 @@ import { useState } from "react";
 import { EXTRA_NOTES_MAX_LEN, type Conditions, type Priority } from "../lib/buildQuery";
 
 const USAGE_OPTIONS = [
-  "창고시설", "근린생활시설", "업무시설",
-  "판매시설", "운수시설", "공장", "자동차관련시설",
+  "창고시설",
+  "근린생활시설",
+  "업무시설",
+  "판매시설",
+  "운수시설",
+  "공장",
+  "자동차관련시설",
 ];
 
 const PRIORITY_OPTIONS: { value: Priority; label: string }[] = [
@@ -26,22 +31,39 @@ function NumberField({
   value,
   onChange,
   placeholder,
+  min,
+  max,
+  step,
+  error,
 }: {
   label: string;
   value: number | null;
   onChange: (v: number | null) => void;
   placeholder?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  error?: string;
 }) {
   return (
     <label className="flex flex-col gap-1">
       <span className="text-xs text-[var(--muted)]">{label}</span>
       <input
         type="number"
+        min={min}
+        max={max}
+        step={step}
         value={value ?? ""}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))}
-        className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
+        aria-invalid={Boolean(error)}
+        className={`rounded-lg border bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)] outline-none focus:ring-2 ${
+          error
+            ? "border-red-500 focus:ring-red-500/40"
+            : "border-[var(--border)] focus:ring-[var(--accent)]"
+        }`}
       />
+      {error && <span className="text-xs text-red-500">{error}</span>}
     </label>
   );
 }
@@ -70,7 +92,7 @@ function CategoryRow({
           <span className="text-xs text-[var(--muted)]">{expanded ? "▾" : "▸"}</span>
           <span className="text-sm font-medium text-[var(--foreground)]">{label}</span>
         </span>
-        <span className="text-xs text-[var(--muted)] truncate">
+        <span className="truncate text-xs text-[var(--muted)]">
           {summary ?? "설정 안 함"}
         </span>
       </button>
@@ -81,6 +103,7 @@ function CategoryRow({
 
 export function ConditionPanel({ conditions, onChange }: Props) {
   const [expanded, setExpanded] = useState<Set<CategoryId>>(new Set());
+  const currentYear = new Date().getFullYear();
 
   function toggle(id: CategoryId) {
     setExpanded((prev) => {
@@ -121,15 +144,52 @@ export function ConditionPanel({ conditions, onChange }: Props) {
   })();
 
   const buildYearSummary = conditions.minBuildYear != null ? `${conditions.minBuildYear}년 이후` : null;
-
   const usageSummary = conditions.allowedUsages.length > 0 ? conditions.allowedUsages.join("·") : null;
-
   const prioritySummary =
     conditions.priority === "none"
       ? null
       : PRIORITY_OPTIONS.find((o) => o.value === conditions.priority)?.label ?? null;
-
   const extraNotesSummary = conditions.extraNotes.trim() ? conditions.extraNotes.trim() : null;
+
+  const minFloorAreaError =
+    conditions.minFloorArea != null && conditions.minFloorArea <= 0
+      ? "0보다 크게 입력하세요."
+      : undefined;
+  const maxFloorAreaError =
+    conditions.maxFloorArea != null && conditions.maxFloorArea <= 0
+      ? "0보다 크게 입력하세요."
+      : undefined;
+  const floorAreaRangeError =
+    conditions.minFloorArea != null &&
+    conditions.maxFloorArea != null &&
+    conditions.minFloorArea > conditions.maxFloorArea
+      ? "최소 연면적은 최대 연면적보다 클 수 없습니다."
+      : undefined;
+
+  const minFloorsError =
+    conditions.minFloors != null &&
+    (!Number.isInteger(conditions.minFloors) || conditions.minFloors <= 0)
+      ? "1 이상의 정수만 입력하세요."
+      : undefined;
+  const maxFloorsError =
+    conditions.maxFloors != null &&
+    (!Number.isInteger(conditions.maxFloors) || conditions.maxFloors <= 0)
+      ? "1 이상의 정수만 입력하세요."
+      : undefined;
+  const floorsRangeError =
+    conditions.minFloors != null &&
+    conditions.maxFloors != null &&
+    conditions.minFloors > conditions.maxFloors
+      ? "최소 지상층은 최대 지상층보다 클 수 없습니다."
+      : undefined;
+
+  const buildYearError =
+    conditions.minBuildYear != null &&
+    (!Number.isInteger(conditions.minBuildYear) ||
+      conditions.minBuildYear < 1900 ||
+      conditions.minBuildYear > currentYear)
+      ? `1900~${currentYear}년 사이의 정수만 입력하세요.`
+      : undefined;
 
   return (
     <div className="space-y-3">
@@ -139,11 +199,28 @@ export function ConditionPanel({ conditions, onChange }: Props) {
         expanded={expanded.has("floorArea")}
         onToggle={() => toggle("floorArea")}
       >
-        <p className="text-xs text-[var(--muted)] mb-3">비워두면 기본값(330㎡ 이상)이 적용됩니다.</p>
+        <p className="mb-3 text-xs text-[var(--muted)]">비워두면 기본값(330㎡ 이상)이 적용됩니다.</p>
         <div className="grid grid-cols-2 gap-3">
-          <NumberField label="최소 (㎡)" value={conditions.minFloorArea} onChange={(v) => set("minFloorArea", v)} placeholder="예: 500" />
-          <NumberField label="최대 (㎡)" value={conditions.maxFloorArea} onChange={(v) => set("maxFloorArea", v)} placeholder="제한 없음" />
+          <NumberField
+            label="최소 (㎡)"
+            value={conditions.minFloorArea}
+            onChange={(v) => set("minFloorArea", v)}
+            placeholder="예: 500"
+            min={1}
+            step={1}
+            error={minFloorAreaError}
+          />
+          <NumberField
+            label="최대 (㎡)"
+            value={conditions.maxFloorArea}
+            onChange={(v) => set("maxFloorArea", v)}
+            placeholder="제한 없음"
+            min={1}
+            step={1}
+            error={maxFloorAreaError}
+          />
         </div>
+        {floorAreaRangeError && <p className="mt-2 text-xs text-red-500">{floorAreaRangeError}</p>}
       </CategoryRow>
 
       <CategoryRow
@@ -152,10 +229,25 @@ export function ConditionPanel({ conditions, onChange }: Props) {
         expanded={expanded.has("floors")}
         onToggle={() => toggle("floors")}
       >
-        <div className="grid grid-cols-2 gap-3 mb-3">
-          <NumberField label="최소 지상층" value={conditions.minFloors} onChange={(v) => set("minFloors", v)} />
-          <NumberField label="최대 지상층" value={conditions.maxFloors} onChange={(v) => set("maxFloors", v)} />
+        <div className="mb-3 grid grid-cols-2 gap-3">
+          <NumberField
+            label="최소 지상층"
+            value={conditions.minFloors}
+            onChange={(v) => set("minFloors", v)}
+            min={1}
+            step={1}
+            error={minFloorsError}
+          />
+          <NumberField
+            label="최대 지상층"
+            value={conditions.maxFloors}
+            onChange={(v) => set("maxFloors", v)}
+            min={1}
+            step={1}
+            error={maxFloorsError}
+          />
         </div>
+        {floorsRangeError && <p className="mb-3 text-xs text-red-500">{floorsRangeError}</p>}
         <label className="flex items-center gap-2 text-sm text-[var(--foreground)]">
           <input
             type="checkbox"
@@ -173,7 +265,16 @@ export function ConditionPanel({ conditions, onChange }: Props) {
         expanded={expanded.has("buildYear")}
         onToggle={() => toggle("buildYear")}
       >
-        <NumberField label="사용승인 연도" value={conditions.minBuildYear} onChange={(v) => set("minBuildYear", v)} placeholder="예: 2010" />
+        <NumberField
+          label="사용승인 연도"
+          value={conditions.minBuildYear}
+          onChange={(v) => set("minBuildYear", v)}
+          placeholder="예: 2010"
+          min={1900}
+          max={currentYear}
+          step={1}
+          error={buildYearError}
+        />
       </CategoryRow>
 
       <CategoryRow
@@ -182,23 +283,40 @@ export function ConditionPanel({ conditions, onChange }: Props) {
         expanded={expanded.has("usage")}
         onToggle={() => toggle("usage")}
       >
-        <p className="text-xs text-[var(--muted)] mb-3">선택하지 않으면 주거 전용 건물만 제외한 전체가 대상입니다.</p>
-        <div className="flex flex-wrap gap-2">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <p className="text-xs text-[var(--muted)]">
+            선택한 용도만 후보에 포함합니다. 비워두면 MFC 부적합 용도만 제외합니다.
+          </p>
+          {conditions.allowedUsages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => set("allowedUsages", [])}
+              className="shrink-0 text-xs font-medium text-[var(--accent)] hover:underline"
+            >
+              초기화
+            </button>
+          )}
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
           {USAGE_OPTIONS.map((usage) => {
             const active = conditions.allowedUsages.includes(usage);
             return (
-              <button
+              <label
                 key={usage}
-                type="button"
-                onClick={() => toggleUsage(usage)}
-                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors ${
                   active
-                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-foreground)]"
-                    : "border-[var(--border)] bg-[var(--background)] text-[var(--muted)] hover:border-[var(--accent)]"
+                    ? "border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--foreground)]"
+                    : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:border-[var(--accent)]"
                 }`}
               >
+                <input
+                  type="checkbox"
+                  checked={active}
+                  onChange={() => toggleUsage(usage)}
+                  className="h-4 w-4 rounded border-[var(--border)] accent-[var(--accent)]"
+                />
                 {usage}
-              </button>
+              </label>
             );
           })}
         </div>
@@ -234,16 +352,15 @@ export function ConditionPanel({ conditions, onChange }: Props) {
         expanded={expanded.has("extraNotes")}
         onToggle={() => toggle("extraNotes")}
       >
-        <p className="text-xs text-[var(--muted)] mb-3">
-          위 조건으로 표현하기 어려운 요청을 직접 입력하면 분석에 함께 반영됩니다.
-          (예: &ldquo;지하철역 도보 5분 이내 선호&rdquo;)
+        <p className="mb-3 text-xs text-[var(--muted)]">
+          정량 조건으로 표현하기 어려운 선호만 짧게 적어주세요. 법규·현장 실사·임대 조건은 별도 확인이 필요합니다.
         </p>
         <textarea
           value={conditions.extraNotes}
           onChange={(e) => set("extraNotes", e.target.value.slice(0, EXTRA_NOTES_MAX_LEN))}
           maxLength={EXTRA_NOTES_MAX_LEN}
           rows={3}
-          placeholder="예: 지하철역 도보 5분 이내 선호"
+          placeholder="예: 대로변 접근성 선호, 야간 하역 민원 위험 낮은 곳"
           className="w-full resize-none rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
         />
         <p className="mt-1 text-right text-[11px] text-[var(--muted)]">
