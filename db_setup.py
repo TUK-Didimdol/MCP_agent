@@ -46,6 +46,7 @@ def init_db():
         pop_density     REAL,
         elderly_ratio   REAL,
         worker_ratio    REAL,
+        population_match_level TEXT,             -- exact/stem/district_median_proxy 등 인구 매칭 수준
         floor_area      REAL,
         floors          INTEGER,
         basement_floors INTEGER,
@@ -66,11 +67,20 @@ def init_db():
         ("district", "TEXT"),
         ("adm_dong", "TEXT"),
         ("geocode_source", "TEXT"),
+        ("population_match_level", "TEXT"),
     ]:
         try:
             cur.execute(f"ALTER TABLE candidates ADD COLUMN {col} {typedef}")
         except Exception:
             pass
+
+    # 과거 버전이 주소 변환 실패 후보에 저장한 구 중심 좌표는 실제 건물 위치가 아니다.
+    # 지도·거리 계산에서 다시 사용되지 않도록 미확인 상태로 일괄 전환한다.
+    cur.execute("""
+        UPDATE candidates
+        SET lat = NULL, lng = NULL, geocode_source = 'unresolved'
+        WHERE geocode_source = 'district_center'
+    """)
 
     # ── 3. rejection_log ──────────────────────────────────────
     cur.execute("""
@@ -287,13 +297,9 @@ def seed_filter_rules(conn):
         # ── MFC Soft Filter (행정동 단위) ────────────────────
         # 가중치 합계: 0.50 + 0.35 + 0.15 = 1.00 (만점 100점)
         #
-        # 임대료 관련 코드는 전부 제거했다. 매물 단위 실제 임대료 없이는
-        # 구 평균으로만 채울 수 있는데, 그러면 모든 후보의 rent_ratio가 항상
-        # 정확히 1.0이 되어 점수·탈락 판정에 실질적 영향이 없으면서도
-        # "임대료비율 100%"처럼 실제 데이터인 것으로 보이는 문제가 있었다.
-        # 추후 부동산 실거래가 API 등으로 매물 단위 데이터를 확보하면,
-        # collector.py에 임대료 조회 함수를 다시 추가하고 여기에 soft filter
-        # 룰(field="rent_ratio", operator="<=")을 다시 넣는 방식으로 확장 가능.
+        # 실제 매물 임대료가 없으므로 rent_ratio를 후보 탈락용 Soft Filter로는
+        # 사용하지 않는다. 임대료는 rent.py에서 2026년 1분기 조사상권 단가를
+        # 후보 주소·좌표에 근사 매칭해 지역 간 비교 비용 점수로만 사용한다.
         (
             "MFC", "soft", "pop_density", ">=",
             "3000",
@@ -302,9 +308,9 @@ def seed_filter_rules(conn):
         ),
         (
             "MFC", "soft", "worker_ratio", ">=",
-            "0.35",   # 직장인(20~59세) 비율 35% 이상
+            "0.35",   # 20~59세 인구 비율 35% 이상
             0.35, 0.15,
-            "직장인 비율 — 15% 미만 시 감점 (퀵커머스 핵심 수요층)"
+            "20~59세 인구 비율 — 15% 미만 시 감점 (수요 연령층 대리 지표)"
         ),
         (
             "MFC", "soft", "elderly_ratio", "<=",
@@ -339,6 +345,17 @@ def migrate_filter_rules(conn):
 
     if not fields or "rent_ratio" in fields or not expected.issubset(fields):
         seed_filter_rules(conn)
+
+    # 기존 DB의 내부 필드명은 유지하되 실제 원천 데이터 의미에 맞게 설명을 갱신한다.
+    cur.executemany(
+        "UPDATE filter_rules SET description = ? WHERE industry = 'MFC' AND field = ?",
+        [
+            ("행정동 주민등록 총인구 — 배후 수요 규모 대리 지표", "pop_density"),
+            ("20~59세 주민 비율 — 수요 연령층 대리 지표", "worker_ratio"),
+            ("65세 이상 주민 비율 — 낮을수록 높은 점수", "elderly_ratio"),
+        ],
+    )
+    conn.commit()
 
 
 def print_summary(conn):

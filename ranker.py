@@ -7,7 +7,9 @@ Soft Filter 통과 TOP 10 후보를 Gemini에게 넘겨
 import os
 import sqlite3
 import json
+import httpx
 from google import genai
+from google.genai import errors as genai_errors
 
 from config import DB_PATH, GEMINI_MODEL
 from tools.web import get_web_insights
@@ -17,9 +19,63 @@ client = genai.Client(api_key=os.getenv("GEMINI_API_KEY", "YOUR_GEMINI_API_KEY")
 
 MFC_CONTEXT = (
     "MFC(Micro Fulfillment Center)는 퀵커머스 수요 밀도와 물류 운영 가능 여부가 핵심입니다. "
-    "총인구·직장인 밀집 지역이 수요 대리 지표로 유효하며, "
+    "주민등록 총인구·20~59세 인구 비율이 현재 데이터에서 수요 대리 지표로 유효하며, "
     "근린생활·업무·창고 용도 건물에서만 운영 가능합니다."
 )
+
+
+def _fallback_top3(candidates: list[dict], reason: str) -> list[dict]:
+    return [
+        {
+            "rank": index + 1,
+            "address": candidate["address"],
+            "score": candidate.get("soft_score", 0),
+            "reason": reason,
+        }
+        for index, candidate in enumerate(candidates[:3])
+    ]
+
+
+def _sanitize_top3(items: list[dict], candidates: list[dict]) -> list[dict]:
+    """Gemini 결과를 실제 후보 주소로 제한하고 누락분은 결정론적으로 채운다."""
+    candidate_by_address = {candidate["address"]: candidate for candidate in candidates}
+    selected: list[dict] = []
+    used_addresses: set[str] = set()
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        address = item.get("address")
+        if not isinstance(address, str) or not address.strip():
+            continue
+        candidate = candidate_by_address.get(address)
+        if not candidate or address in used_addresses or len(selected) >= 3:
+            continue
+        used_addresses.add(address)
+        reason = item.get("reason")
+        selected.append({
+            "rank": len(selected) + 1,
+            "address": address,
+            "score": candidate.get("soft_score", 0),
+            "reason": (
+                reason.strip()
+                if isinstance(reason, str) and reason.strip()
+                else "후보 지표를 종합해 선정했습니다."
+            ),
+        })
+
+    for candidate in candidates:
+        address = candidate["address"]
+        if address in used_addresses or len(selected) >= 3:
+            continue
+        used_addresses.add(address)
+        selected.append({
+            "rank": len(selected) + 1,
+            "address": address,
+            "score": candidate.get("soft_score", 0),
+            "reason": "Soft Filter 점수 기준으로 보완 선정했습니다.",
+        })
+    return selected
 
 
 def _format_web_insights(insights: list[dict]) -> str:
@@ -45,10 +101,15 @@ def _build_prompt(candidates: list[dict], industry: str, web_insights: list[dict
         floor_area = c.get("floor_area")
         floors = c.get("floors")
         basement = c.get("basement_floors")
+        population_scope = (
+            " (자치구 행정동 중앙값 근사)"
+            if c.get("population_match_level") == "district_median_proxy"
+            else ""
+        )
         line = (
             f"{i}. 주소: {c['address']}\n"
-            f"   - 유동인구: {c.get('pop_density', 0):,.0f}명"
-            + (f"  직장인비율: {worker:.1%}" if worker is not None else "")
+            f"   - 배후 인구(주민등록){population_scope}: {c.get('pop_density', 0):,.0f}명"
+            + (f"  20~59세 인구 비율: {worker:.1%}" if worker is not None else "")
             + f"\n   - Soft Filter 점수: {c.get('soft_score', 0):.1f}점"
             + (f"\n   - 연면적: {floor_area:,.0f}㎡" if floor_area else "")
             + (f"  지상 {int(floors)}층" if floors is not None else "")
@@ -80,7 +141,7 @@ def _build_prompt(candidates: list[dict], industry: str, web_insights: list[dict
 주의:
 - 지번 번호(예: '123-45') 자체는 입지의 장단점과 무관한 단순 식별자입니다.
   "구체적인 지번이라 위치 파악이 용이하다" 같은 이유는 쓰지 마세요.
-- Soft Filter 점수가 동일한 후보들은 실제로 동일한 조건(동일 행정동의 인구·직장인 비율)을
+- Soft Filter 점수가 동일한 후보들은 실제로 동일한 조건(동일 행정동의 배후 인구·20~59세 비율)을
   공유하는 것입니다. 이 경우 연면적·층수·지하층 여부 등 건물 특성 차이로 구분하고,
   건물 특성마저 비슷하다면 "두 후보는 입지 조건이 사실상 동일하다"고 솔직하게 밝히세요.
 
@@ -126,29 +187,48 @@ def rank_candidates(
     run_id = candidates[0].get("run_id") if candidates else None
     web_insights = get_web_insights(run_id) if run_id else []
     prompt   = _build_prompt(top_candidates, industry, web_insights)
-    response = gemini_with_retry(
-        client.models.generate_content,
-        model=GEMINI_MODEL,
-        contents=prompt,
-    )
-    raw = response.text.strip()
-
+    raw = ""
     try:
-        clean  = raw.replace("```json", "").replace("```", "").strip()
+        response = gemini_with_retry(
+            client.models.generate_content,
+            model=GEMINI_MODEL,
+            contents=prompt,
+        )
+        raw = (response.text or "").strip()
+        clean = raw.replace("```json", "").replace("```", "").strip()
         result = json.loads(clean)
-    except json.JSONDecodeError as e:
-        print(f"  [ranker] JSON 파싱 실패: {e}\n  raw: {raw[:200]}")
+        if not isinstance(result, dict) or not isinstance(result.get("top3"), list):
+            raise ValueError("Gemini 응답이 top3 배열을 가진 JSON 객체가 아닙니다.")
+    except (json.JSONDecodeError, TypeError, ValueError) as e:
+        print(f"  [ranker] JSON 형식 오류: {e}\n  raw: {raw[:200]}")
         result = {
-            "top3": [
-                {
-                    "rank":    i + 1,
-                    "address": c["address"],
-                    "score":   c.get("soft_score", 0),
-                    "reason":  "Soft Filter 점수 기준 자동 선정 (Gemini 응답 파싱 실패)",
-                }
-                for i, c in enumerate(top_candidates[:3])
-            ],
+            "top3": _fallback_top3(
+                top_candidates,
+                "Soft Filter 점수 기준 자동 선정 (Gemini 응답 형식 오류)",
+            ),
         }
+    except (genai_errors.ServerError, genai_errors.ClientError) as e:
+        code = getattr(e, "code", 0) or 0
+        if isinstance(e, genai_errors.ClientError) and code not in (429,):
+            raise
+        print(f"  [ranker] Gemini API 오류 — 결정론적 순위로 대체: {e}")
+        result = {
+            "top3": _fallback_top3(
+                top_candidates,
+                "AI 순위화 일시 오류로 Soft Filter 점수 기준 자동 선정",
+            ),
+        }
+    except (httpx.TimeoutException, httpx.TransportError, TimeoutError, ConnectionError) as e:
+        print(f"  [ranker] Gemini 연결 오류 — 결정론적 순위로 대체: {e}")
+        result = {
+            "top3": _fallback_top3(
+                top_candidates,
+                "AI 연결 일시 오류로 Soft Filter 점수 기준 자동 선정",
+            ),
+        }
+
+    raw_top3 = result.get("top3", [])
+    result["top3"] = _sanitize_top3(raw_top3 if isinstance(raw_top3, list) else [], top_candidates)
 
     result["raw_response"] = raw
 

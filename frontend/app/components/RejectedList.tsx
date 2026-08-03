@@ -11,7 +11,7 @@ type RejectionLog = {
   reason: string;
 };
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8002";
 
 export function RejectedList({ runId }: { runId: string }) {
   const [logs, setLogs] = useState<RejectionLog[]>([]);

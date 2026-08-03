@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import time
 
@@ -117,27 +118,6 @@ def _load_buildings(filepath: str = BUILDINGS_FILE) -> pd.DataFrame:
     return _buildings_df
 
 
-def _sample_buildings(district: str, min_area: float) -> list[dict]:
-    """API 실패 시 데모용 샘플 건물 목록"""
-    samples = {
-        "강남구": [
-            {"address": "서울 강남구 테헤란로 152",  "adm_dong": "역삼1동",
-             "district": district, "floor_area": 850.0,  "floors": 8,  "basement_floors": 2},
-            {"address": "서울 강남구 논현로 508",     "adm_dong": "역삼2동",
-             "district": district, "floor_area": 620.0,  "floors": 6,  "basement_floors": 1},
-            {"address": "서울 강남구 강남대로 390",   "adm_dong": "역삼1동",
-             "district": district, "floor_area": 1200.0, "floors": 10, "basement_floors": 3},
-        ],
-        "마포구": [
-            {"address": "서울 마포구 와우산로 94",    "adm_dong": "서교동",
-             "district": district, "floor_area": 780.0,  "floors": 7,  "basement_floors": 1},
-            {"address": "서울 마포구 독막로 331",     "adm_dong": "합정동",
-             "district": district, "floor_area": 540.0,  "floors": 5,  "basement_floors": 0},
-        ],
-    }
-    return [b for b in samples.get(district, []) if b["floor_area"] >= min_area]
-
-
 def search_buildings(args: dict, run_id: str) -> str:
     district            = args.get("district", "")
     adm_dong_query      = args.get("adm_dong", "")
@@ -154,65 +134,68 @@ def search_buildings(args: dict, run_id: str) -> str:
     print(f"    └ 건축물대장 조회: {scope_label} / 연면적 ≥ {min_floor_area}㎡")
 
     buildings = []
+    source_error = None
     try:
         df = _load_buildings()
         if df.empty:
-            raise ValueError("건물 파일 없음")
+            source_error = "건축물대장 파일이 없거나 비어 있습니다."
+            print(f"    └ {source_error}")
+        else:
+            mask = pd.Series([True] * len(df), index=df.index)
+            if district:
+                mask &= df["시군구코드명"].str.contains(district, na=False, regex=False)
+            if adm_dong_query:
+                mask &= df["법정동코드명"].str.contains(adm_dong_query, na=False, regex=False)
 
-        mask = pd.Series([True] * len(df), index=df.index)
-        if district:
-            mask &= df["시군구코드명"].str.contains(district, na=False, regex=False)
-        if adm_dong_query:
-            mask &= df["법정동코드명"].str.contains(adm_dong_query, na=False, regex=False)
+            mask &= df["연면적"] >= min_floor_area
+            if max_floor_area is not None:
+                mask &= df["연면적"] <= max_floor_area
+            if min_floors is not None:
+                mask &= df["지상층수"] >= min_floors
+            if max_floors is not None:
+                mask &= df["지상층수"] <= max_floors
+            if min_basement_floors is not None:
+                mask &= df["지하층수"] >= min_basement_floors
 
-        mask &= df["연면적"] >= min_floor_area
-        if max_floor_area is not None:
-            mask &= df["연면적"] <= max_floor_area
-        if min_floors is not None:
-            mask &= df["지상층수"] >= min_floors
-        if max_floors is not None:
-            mask &= df["지상층수"] <= max_floors
-        if min_basement_floors is not None:
-            mask &= df["지하층수"] >= min_basement_floors
+            if not district and not df[mask].empty:
+                district = str(df[mask].iloc[0].get("시군구코드명", "")).strip()
+                print(f"    └ 자치구 자동 추론: {district}")
 
-        if not district and not df[mask].empty:
-            district = str(df[mask].iloc[0].get("시군구코드명", "")).strip()
-            print(f"    └ 자치구 자동 추론: {district}")
+            if min_build_year is not None and "build_year" in df.columns:
+                mask &= df["build_year"] >= min_build_year
 
-        if min_build_year is not None and "build_year" in df.columns:
-            mask &= df["build_year"] >= min_build_year
+            filtered = df[mask].copy()
 
-        filtered = df[mask].copy()
+            if "주용도코드명" in filtered.columns:
+                if allowed_usages:
+                    allow_pattern = "|".join(re.escape(str(usage)) for usage in allowed_usages)
+                    filtered = filtered[
+                        filtered["주용도코드명"].str.contains(allow_pattern, na=False)
+                    ]
+                elif industry == "MFC":
+                    blocked_pattern = "|".join(re.escape(usage) for usage in MFC_BLOCKED_USAGE)
+                    filtered = filtered[
+                        ~filtered["주용도코드명"].str.contains(blocked_pattern, na=False)
+                    ]
 
-        if "주용도코드명" in filtered.columns:
-            if allowed_usages:
-                allow_pattern = "|".join(allowed_usages)
-                filtered = filtered[filtered["주용도코드명"].str.contains(allow_pattern, na=False)]
-            elif industry == "MFC":
-                blocked_pattern = "|".join(MFC_BLOCKED_USAGE)
-                filtered = filtered[~filtered["주용도코드명"].str.contains(blocked_pattern, na=False)]
+            print(f"    └ '{scope_label}' 필터링: {len(filtered)}개 건물 (연면적 ≥ {min_floor_area}㎡)")
+            filtered = filtered.nlargest(BUILDING_SAMPLE_LIMIT, "연면적")
 
-        print(f"    └ '{scope_label}' 필터링: {len(filtered)}개 건물 (연면적 ≥ {min_floor_area}㎡)")
-        filtered = filtered.nlargest(BUILDING_SAMPLE_LIMIT, "연면적")
+            for _, row in filtered.iterrows():
+                b_district = str(row.get("시군구코드명", district))
+                buildings.append({
+                    "address":         str(row.get("대지위치", "")),
+                    "adm_dong":        str(row.get("법정동코드명", adm_dong_query or district)),
+                    "district":        b_district,
+                    "floor_area":      float(row.get("연면적", 0)),
+                    "floors":          int(float(row.get("지상층수", 0) or 0)),
+                    "basement_floors": int(float(row.get("지하층수", 0) or 0)),
+                    "usage":           str(row.get("주용도코드명", "")),
+                })
 
-        for _, row in filtered.iterrows():
-            b_district = str(row.get("시군구코드명", district))
-            buildings.append({
-                "address":         str(row.get("대지위치", "")),
-                "adm_dong":        str(row.get("법정동코드명", adm_dong_query or district)),
-                "district":        b_district,
-                "floor_area":      float(row.get("연면적", 0)),
-                "floors":          int(float(row.get("지상층수", 0) or 0)),
-                "basement_floors": int(float(row.get("지하층수", 0) or 0)),
-                "usage":           str(row.get("주용도코드명", "")),
-            })
-
-        if not buildings:
-            raise ValueError(f"'{scope_label}' 해당 건물 없음")
-
-    except Exception as e:
-        print(f"    └ 건물 파일 오류: {e} — 샘플 데이터 사용")
-        buildings = _sample_buildings(district, min_floor_area)
+    except (OSError, UnicodeError, ValueError, KeyError, pd.errors.ParserError) as e:
+        source_error = f"건축물대장 조회 오류: {e}"
+        print(f"    └ {source_error} — 임의 샘플을 사용하지 않음")
 
     seen, unique = set(), []
     for b in buildings:
@@ -241,6 +224,8 @@ def search_buildings(args: dict, run_id: str) -> str:
     if min_floors          is not None: constraints["min_floors"]          = min_floors
     if max_floors          is not None: constraints["max_floors"]          = max_floors
     if min_basement_floors is not None: constraints["min_basement_floors"] = min_basement_floors
+    if min_build_year      is not None: constraints["min_build_year"]      = min_build_year
+    if allowed_usages: constraints["allowed_usages"] = list(allowed_usages)
 
     print(f"    └ {len(buildings)}개 후보 건물 발굴")
     return json.dumps({
@@ -249,4 +234,5 @@ def search_buildings(args: dict, run_id: str) -> str:
         "constraints": constraints,
         "count":       len(buildings),
         "buildings":   buildings,
+        "source_error": source_error,
     }, ensure_ascii=False)

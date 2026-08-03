@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { Candidate } from "../components/CandidateCard";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8002";
 
 export type AnalysisStatus = "idle" | "processing" | "done" | "error";
 
 export type AnalysisState = {
+  runId: string | null;
   status: AnalysisStatus;
   step?: string;
   query: string;
@@ -17,6 +18,7 @@ export type AnalysisState = {
 };
 
 const INITIAL_STATE: AnalysisState = {
+  runId: null,
   status: "idle",
   step: undefined,
   query: "",
@@ -33,6 +35,7 @@ const INITIAL_STATE: AnalysisState = {
 export function useAnalysis(runId: string | null): AnalysisState {
   const [state, setState] = useState<AnalysisState>(INITIAL_STATE);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const consecutiveFailuresRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -48,23 +51,26 @@ export function useAnalysis(runId: string | null): AnalysisState {
     }
 
     queueMicrotask(() => {
-      if (!cancelled) setState({ ...INITIAL_STATE, status: "processing" });
+      if (!cancelled) setState({ ...INITIAL_STATE, runId, status: "processing" });
     });
+    consecutiveFailuresRef.current = 0;
 
     async function poll() {
       try {
         const res = await fetch(`${API_URL}/analyze/${runId}`);
         if (cancelled) return;
         if (!res.ok) {
-          setState((s) => ({ ...s, status: "error", error: "존재하지 않는 분석입니다." }));
+          setState((s) => ({ ...s, runId, status: "error", error: "존재하지 않는 분석입니다." }));
           if (intervalRef.current) clearInterval(intervalRef.current);
           return;
         }
         const data = await res.json();
         if (cancelled) return;
+        consecutiveFailuresRef.current = 0;
 
         if (data.status === "done") {
           setState({
+            runId,
             status: "done",
             query: data.query || "",
             top3: data.top3 || [],
@@ -75,6 +81,7 @@ export function useAnalysis(runId: string | null): AnalysisState {
         } else if (data.status === "error") {
           setState((s) => ({
             ...s,
+            runId,
             status: "error",
             query: data.query || s.query,
             error: data.error || "분석 중 오류가 발생했습니다.",
@@ -83,6 +90,7 @@ export function useAnalysis(runId: string | null): AnalysisState {
         } else {
           setState((s) => ({
             ...s,
+            runId,
             status: "processing",
             query: data.query || s.query,
             step: data.step || s.step,
@@ -90,8 +98,14 @@ export function useAnalysis(runId: string | null): AnalysisState {
         }
       } catch {
         if (cancelled) return;
-        setState((s) => ({ ...s, status: "error", error: "서버에 연결할 수 없습니다." }));
-        if (intervalRef.current) clearInterval(intervalRef.current);
+        consecutiveFailuresRef.current += 1;
+        setState((s) => ({
+          ...s,
+          runId,
+          status: "processing",
+          step: `서버 연결 재시도 중 (${consecutiveFailuresRef.current}회)`,
+          error: null,
+        }));
       }
     }
 

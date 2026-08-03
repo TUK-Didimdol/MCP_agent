@@ -7,7 +7,7 @@ Next.js 16 기반 분석 UI입니다. 루트 FastAPI 서버에 분석을 요청�
 `frontend/.env.local`:
 
 ```env
-NEXT_PUBLIC_API_URL=http://localhost:8000
+NEXT_PUBLIC_API_URL=http://localhost:8002
 NEXT_PUBLIC_KAKAO_JS_KEY=your_kakao_javascript_key_here
 NEXT_PUBLIC_ANALYZE_API_TOKEN=
 NEXT_PUBLIC_SHOW_AI_RAW_REPORT=false

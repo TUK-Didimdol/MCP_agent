@@ -10,6 +10,7 @@ run_agent()는 Gemini ReAct 루프 때문에 짧으면 10초, 길면 1분 넘게
     uvicorn api:app --reload
 """
 
+import csv
 import json
 import hmac
 import logging
@@ -31,12 +32,27 @@ from config import (
     ANALYZE_RATE_LIMIT_PER_MINUTE,
     API_ALLOWED_ORIGINS,
     DB_PATH,
+    RENT_FILE,
+    RENT_MARKET_FILE,
 )
 from db_setup import init_db
 from agent import run_agent, validate_query, QueryValidationError
+from comparison import compare_runs
+from districts import get_district_center
+from rent import enrich_candidates_with_rent, get_rental_matcher
 from tools.web import get_rejection_log, get_web_insights
 
 logger = logging.getLogger("mfc_agent.api")
+
+
+def _attach_rent(rows: list[dict]) -> list[dict]:
+    """Attach survey-market rent estimates without making analysis retrieval fail."""
+    try:
+        matcher = get_rental_matcher(RENT_FILE, RENT_MARKET_FILE)
+        return enrich_candidates_with_rent(rows, matcher)
+    except (OSError, UnicodeError, ValueError, csv.Error) as exc:
+        logger.warning("rent enrichment skipped: %s", exc)
+        return rows
 
 
 @asynccontextmanager
@@ -179,14 +195,14 @@ def _fetch_top3(run_id: str) -> list[dict]:
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""
         SELECT final_rank, address, district, adm_dong, lat, lng, geocode_source,
-               zone_type, pop_density, worker_ratio,
+               zone_type, pop_density, worker_ratio, population_match_level,
                floor_area, floors, basement_floors, soft_score, final_reason
         FROM candidates
         WHERE run_id = ? AND final_rank IS NOT NULL
         ORDER BY final_rank
     """, (run_id,)).fetchall()
     conn.close()
-    return [dict(r) for r in rows]
+    return _attach_rent([dict(r) for r in rows])
 
 
 def _fetch_all_candidates(run_id: str) -> list[dict]:
@@ -196,14 +212,14 @@ def _fetch_all_candidates(run_id: str) -> list[dict]:
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""
         SELECT address, district, adm_dong, lat, lng, geocode_source,
-               zone_type, pop_density, worker_ratio,
+               zone_type, pop_density, worker_ratio, population_match_level,
                floor_area, floors, basement_floors, soft_score, final_rank
         FROM candidates
-        WHERE run_id = ? AND lat IS NOT NULL AND lng IS NOT NULL
+        WHERE run_id = ?
         ORDER BY COALESCE(final_rank, 999), soft_score DESC
     """, (run_id,)).fetchall()
     conn.close()
-    return [dict(r) for r in rows]
+    return _attach_rent([dict(r) for r in rows])
 
 
 def _run_in_background(query: str, run_id: str) -> None:
@@ -308,8 +324,18 @@ def list_analyses(limit: int = Query(20, ge=1, le=50)):
 
 @app.get("/analyze/{run_id}/candidates")
 def get_candidates(run_id: str):
-    """지도 시각화용 — 이번 분석에서 수집된 모든 후보의 좌표를 반환한다."""
-    return {"candidates": _fetch_all_candidates(run_id)}
+    """지도 시각화용 — 선택 자치구 중심과 이번 분석 후보를 함께 반환한다."""
+    candidates = _fetch_all_candidates(run_id)
+    district = next(
+        (str(candidate.get("district") or "").strip() for candidate in candidates if candidate.get("district")),
+        "",
+    )
+    center = get_district_center(district) if district else None
+    return {
+        "district": district,
+        "map_center": {"lat": center[0], "lng": center[1]} if center else None,
+        "candidates": candidates,
+    }
 
 
 @app.get("/analyze/{run_id}/insights")
@@ -321,6 +347,19 @@ def get_insights(run_id: str):
 @app.get("/analyze/{run_id}/rejections")
 def get_rejections(run_id: str):
     return json.loads(get_rejection_log({"run_id": run_id}, run_id))
+
+
+@app.get("/compare")
+def compare_analyses(run_ids: str = Query(..., min_length=3)):
+    """두세 분석 run을 동일한 결정론적 공식으로 지역 간 비교한다.
+
+    예: ``GET /compare?run_ids=abcd1234,efgh5678``
+    """
+    parsed_ids = [run_id.strip() for run_id in run_ids.split(",") if run_id.strip()]
+    try:
+        return compare_runs(parsed_ids, db_path=DB_PATH)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/health")

@@ -194,12 +194,14 @@ export function ConditionPanel({ conditions, onChange }: Props) {
   return (
     <div className="space-y-3">
       <CategoryRow
-        label="연면적"
+        label="건물 전체 연면적"
         summary={floorAreaSummary}
         expanded={expanded.has("floorArea")}
         onToggle={() => toggle("floorArea")}
       >
-        <p className="mb-3 text-xs text-[var(--muted)]">비워두면 기본값(330㎡ 이상)이 적용됩니다.</p>
+        <p className="mb-3 text-xs text-[var(--muted)]">
+          MFC가 건물 전체를 사용하는 기준입니다. 비워두면 기본값(330㎡ 이상)이 적용됩니다.
+        </p>
         <div className="grid grid-cols-2 gap-3">
           <NumberField
             label="최소 (㎡)"

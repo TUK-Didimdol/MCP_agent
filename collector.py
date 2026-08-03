@@ -1,6 +1,6 @@
 """
 collector.py — 데이터 수집 모듈
-로컬 파일(건축물대장·생활인구)과 Kakao Local API에서 후보지 데이터를 수집한다.
+로컬 파일(건축물대장·주민등록 인구)과 Kakao Local API에서 후보지 데이터를 수집한다.
 
 필요한 환경변수 (.env):
     KAKAO_REST_KEY   : 주소 → 좌표 변환 (Kakao Local API)
@@ -10,6 +10,7 @@ import os
 import csv
 import re
 import sqlite3
+import threading
 import time
 import uuid
 import concurrent.futures
@@ -21,7 +22,6 @@ from config import (
     POPULATION_FILE, LEGAL_DONG_MAPPING_FILE,
     GEOCODE_MAX_WORKERS, CSV_CACHE_TTL_SECONDS,
 )
-from districts import get_district_center
 from utils import read_csv_with_encoding_fallback
 
 KAKAO_KEY = os.getenv("KAKAO_REST_KEY", "")
@@ -32,6 +32,86 @@ INDUSTRY_CONFIG = {
 }
 
 _legal_dong_mapping: dict[tuple[str, str], str] | None = None
+
+_AGE_COLUMN_RE = re.compile(r"^(\d{1,3})세(?:이상)?\s*(?:남자|여자)$")
+
+
+def _normalize_district_name(district: str) -> str:
+    """건축물대장의 '서울특별시 강서구'와 인구 파일의 '강서구'를 같은 값으로 맞춘다."""
+    text = str(district or "").strip()
+    text = re.sub(r"^(?:서울특별시|서울시|서울)\s*", "", text)
+    match = re.search(r"([가-힣]+구)", text)
+    return match.group(1) if match else text
+
+
+def _dong_stem(dong: str) -> str:
+    """법정동과 분할 행정동을 비교하기 위한 보수적인 이름 stem을 만든다.
+
+    예: ``화곡동/화곡제1동/화곡본동 -> 화곡``, ``목동/목1동 -> 목``.
+    성수동1가처럼 ``동`` 뒤에 가 번호가 붙는 법정동도 행정동의
+    ``성수1가1동``과 비교할 수 있도록 ``성수1가``로 맞춘다.
+    """
+    compact = re.sub(r"\s+", "", str(dong or ""))
+    compact = re.sub(r"동(?=\d+가$)", "", compact)
+    if not compact.endswith("동"):
+        return compact
+
+    stem = compact[:-1]
+    stem = re.sub(r"(?:제?\d+(?:[.·-]\d+)*|본)$", "", stem)
+    return stem or compact
+
+
+def _empty_population_result() -> dict:
+    return {
+        "pop_density": None,
+        "elderly_ratio": None,
+        "worker_ratio": None,
+        "matched": False,
+        "matched_dongs": [],
+        "match_level": "unmatched",
+    }
+
+
+def _aggregate_population_rows(
+    rows: pd.DataFrame, pop_col: str, match_level: str
+) -> dict:
+    """여러 행정동의 인구를 합산하고 비율은 합계 인구로 다시 계산한다."""
+    def numeric_sum(column: str) -> float:
+        if column not in rows.columns:
+            return 0.0
+        return float(pd.to_numeric(rows[column], errors="coerce").fillna(0).sum())
+
+    total = numeric_sum("tot_pop")
+    demand_population = numeric_sum(pop_col)
+    elderly = numeric_sum("elder_pop")
+    core_age = numeric_sum("worker_pop")
+    safe_total = float(total) if total > 0 else 1.0
+    return {
+        "pop_density": float(demand_population),
+        "elderly_ratio": float(elderly) / safe_total,
+        "worker_ratio": float(core_age) / safe_total,
+        "matched": True,
+        "matched_dongs": rows["adm_dong"].astype(str).str.strip().tolist(),
+        "match_level": match_level,
+    }
+
+
+def _district_population_proxy(rows: pd.DataFrame, pop_col: str) -> dict:
+    """동 매칭 실패 시 같은 구 행정동의 중앙값과 구 전체 가중 비율을 사용한다.
+
+    구 전체 인구 합계를 후보 한 동의 값처럼 쓰면 exact/stem 후보보다 단위가
+    커져 점수를 왜곡한다. 중앙값은 행정동 단위와 스케일을 맞추고 이상치에도
+    덜 민감하며, 연령 비율은 구 전체 인구 합계로 가중 계산한다.
+    """
+    result = _aggregate_population_rows(
+        rows, pop_col, match_level="district_median_proxy"
+    )
+    populations = pd.to_numeric(rows[pop_col], errors="coerce").dropna()
+    populations = populations[populations > 0]
+    if populations.empty:
+        return _empty_population_result()
+    result["pop_density"] = float(populations.median())
+    return result
 
 
 def load_legal_dong_mapping(filepath: str = LEGAL_DONG_MAPPING_FILE) -> dict[tuple[str, str], str]:
@@ -58,7 +138,10 @@ def load_legal_dong_mapping(filepath: str = LEGAL_DONG_MAPPING_FILE) -> dict[tup
 
 def map_legal_to_admin_dong(legal_dong: str, district: str = "") -> str | None:
     mapping = load_legal_dong_mapping()
-    return mapping.get((district, legal_dong)) or mapping.get(("", legal_dong))
+    district = _normalize_district_name(district)
+    if district:
+        return mapping.get((district, legal_dong))
+    return mapping.get(("", legal_dong))
 
 
 # ════════════════════════════════════════════════════════════
@@ -130,23 +213,19 @@ def _address_variants(address: str):
         yield simplified
 
 
-def _center_fallback(address: str, district: str) -> tuple[float, float, str] | None:
-    center = get_district_center(district) if district else None
-    if center:
-        lat, lng = center
-        print(f"  [geocode] '{address}' → {district} 중심 좌표 근사 (lat={lat:.4f}, lng={lng:.4f})")
-        return lat, lng, "district_center"
-    print(f"  [geocode] '{address}' 최종 실패 — 후보 제외")
-    return None
+def _unresolved_geocode(address: str) -> tuple[None, None, str]:
+    print(f"  [geocode] '{address}' 좌표 확인 실패 — 임의 대체 좌표를 사용하지 않음")
+    return None, None, "unresolved"
 
 
 def geocode_with_fallback(
     address: str, district: str = ""
-) -> tuple[float, float, str] | None:
+) -> tuple[float | None, float | None, str]:
     """
-    캐시 → Kakao API(원본 주소 → 시도명 제거) → 자치구 BBOX 중심 좌표 근사 순으로 시도한다.
+    캐시 → Kakao API(원본 주소 → 시도명 제거) 순으로 시도한다.
     같은 주소를 이미 성공적으로 지오코딩한 적이 있으면 API 호출 없이 캐시를 반환한다.
-    Kakao API 한도 초과가 감지되면 남은 재시도를 생략하고 곧바로 구 중심 좌표로 폴백한다.
+    변환에 실패하거나 API 한도를 초과하면 좌표를 None으로 남긴다.
+    구·동 중심이나 임의 배치 좌표는 절대 반환하지 않는다.
     """
     cached = _get_cached_geocode(address)
     if cached:
@@ -157,14 +236,14 @@ def geocode_with_fallback(
         try:
             result = geocode(candidate_address)
         except GeocodeRateLimitError:
-            print("  [geocode] Kakao API 한도 초과 — 재시도 생략, 구 중심 좌표로 폴백")
-            return _center_fallback(address, district)
+            print("  [geocode] Kakao API 한도 초과 — 재시도 생략")
+            return _unresolved_geocode(address)
         if result:
             _save_geocode_cache(address, result)
             lat, lng = result
             return lat, lng, "kakao"
 
-    return _center_fallback(address, district)
+    return _unresolved_geocode(address)
 
 
 # ════════════════════════════════════════════════════════════
@@ -183,7 +262,7 @@ MFC_BLOCKED_USAGE = {
     "묘지관련시설", "교정및군사시설", "종교시설",
 }
 
-def get_zone_type(lat: float, lng: float, usage: str = "") -> str:
+def get_zone_type(lat: float | None, lng: float | None, usage: str = "") -> str:
     """
     건물 주용도(usage)를 기반으로 MFC 영업 가능 여부를 판단한다.
     용도지역 API 대신 건물 주용도로 Hard Filter를 적용한다.
@@ -210,10 +289,11 @@ def get_zone_type(lat: float, lng: float, usage: str = "") -> str:
 
 
 # ════════════════════════════════════════════════════════════
-# 3. 생활인구 로드 (서울 열린데이터광장 파일)
+# 3. 주민등록 인구 로드
 # ════════════════════════════════════════════════════════════
 _pop_df: pd.DataFrame | None = None
 _pop_df_loaded_at: float = 0.0
+_population_load_lock = threading.Lock()
 
 def load_population(filepath: str = POPULATION_FILE):
     """
@@ -224,114 +304,150 @@ def load_population(filepath: str = POPULATION_FILE):
     global _pop_df, _pop_df_loaded_at
     if _pop_df is not None and (time.time() - _pop_df_loaded_at) < CSV_CACHE_TTL_SECONDS:
         return _pop_df
-    try:
-        _pop_df = read_csv_with_encoding_fallback(filepath, label="population", dtype=str)
 
-        # ── 한글 컬럼명 → 영문 변환 ──────────────────────────
-        col_map = {}
-        for col in _pop_df.columns:
-            col_s = col.strip()
-            if col_s in ("읍면동명", "행정동명", "행정동", "동명"):
-                col_map[col] = "adm_dong"
-            elif col_s in ("계", "합계", "총인구", "총인구수"):
-                col_map[col] = "tot_pop"
-        if col_map:
-            _pop_df = _pop_df.rename(columns=col_map)
+    # 후보 수집은 여러 스레드에서 동시에 실행된다. 캐시가 비어 있거나 만료된
+    # 순간에는 한 스레드만 CSV를 읽고 전처리하도록 잠근다. 잠금을 기다린
+    # 스레드는 선행 스레드가 완성한 캐시를 그대로 사용한다.
+    with _population_load_lock:
+        if _pop_df is not None and (time.time() - _pop_df_loaded_at) < CSV_CACHE_TTL_SECONDS:
+            return _pop_df
 
-        # 컬럼 추가 전 조각화 방지 — dtype=str 로드 시 내부 블록이 분산됨
-        _pop_df = _pop_df.copy()
-
-        # 65세 이상 컬럼 합산 → elder_pop
-        if "elder_pop" not in _pop_df.columns:
-            age_cols = [c for c in _pop_df.columns
-                        if any(f"{a}세" in c for a in range(65, 105))]
-            _pop_df["elder_pop"] = (
-                pd.to_numeric(_pop_df[age_cols].stack(), errors="coerce")
-                .unstack().fillna(0).sum(axis=1) if age_cols else 0
+        try:
+            # 전역 캐시를 직접 가공하면 다른 스레드가 미완성 DataFrame을 볼 수
+            # 있으므로, 모든 전처리를 지역변수에서 끝낸 뒤 한 번만 공개한다.
+            population_df = read_csv_with_encoding_fallback(
+                filepath, label="population", dtype=str
             )
 
-        # 20~59세 컬럼 합산 → worker_pop
-        if "worker_pop" not in _pop_df.columns:
-            work_cols = [c for c in _pop_df.columns
-                         if any(f"{a}세" in c for a in range(20, 60))]
-            _pop_df["worker_pop"] = (
-                pd.to_numeric(_pop_df[work_cols].stack(), errors="coerce")
-                .unstack().fillna(0).sum(axis=1) if work_cols else 0
-            )
+            # ── 한글 컬럼명 → 영문 변환 ──────────────────────
+            col_map = {}
+            for col in population_df.columns:
+                col_s = col.strip()
+                if col_s in ("읍면동명", "행정동명", "행정동", "동명"):
+                    col_map[col] = "adm_dong"
+                elif col_s in ("계", "합계", "총인구", "총인구수"):
+                    col_map[col] = "tot_pop"
+            if col_map:
+                population_df = population_df.rename(columns=col_map)
 
-        # tot_pop 숫자 변환
-        if "tot_pop" in _pop_df.columns:
-            _pop_df["tot_pop"] = pd.to_numeric(_pop_df["tot_pop"], errors="coerce").fillna(0)
+            # 여러 시점이 한 파일에 들어와도 후보마다 중복 합산되지 않도록 최신 스냅샷만 사용한다.
+            if "기준연월" in population_df.columns and not population_df.empty:
+                months = population_df["기준연월"].astype(str).str.strip()
+                parsed_months = pd.to_datetime(months, errors="coerce")
+                latest_month = parsed_months.max()
+                if pd.notna(latest_month):
+                    population_df = population_df[parsed_months.eq(latest_month)].copy()
 
-        print(f"  [population] {len(_pop_df)}개 행정동 로드")
+            # 컬럼 추가 전 조각화 방지 — dtype=str 로드 시 내부 블록이 분산됨
+            population_df = population_df.copy()
 
-    except FileNotFoundError:
-        print(f"  [population] 파일 없음: {filepath} — 더미 데이터 사용")
-        _pop_df = pd.DataFrame({
-            "adm_dong":   ["역삼1동", "강남대로", "명동"],
-            "tot_pop":    [5200, 8100, 6300],
-            "elder_pop":  [780, 1200, 950],
-            "worker_pop": [2300, 4800, 3100],
-        })
-    _pop_df_loaded_at = time.time()
-    return _pop_df
+            # 65세 이상 컬럼 합산 → elder_pop
+            if "elder_pop" not in population_df.columns:
+                age_cols = [
+                    c for c in population_df.columns
+                    if (match := _AGE_COLUMN_RE.match(str(c).strip())) and int(match.group(1)) >= 65
+                ]
+                population_df["elder_pop"] = (
+                    pd.to_numeric(population_df[age_cols].stack(), errors="coerce")
+                    .unstack().fillna(0).sum(axis=1) if age_cols else 0
+                )
+
+            # 20~59세 컬럼 합산 → worker_pop
+            if "worker_pop" not in population_df.columns:
+                work_cols = [
+                    c for c in population_df.columns
+                    if (match := _AGE_COLUMN_RE.match(str(c).strip()))
+                    and 20 <= int(match.group(1)) <= 59
+                ]
+                population_df["worker_pop"] = (
+                    pd.to_numeric(population_df[work_cols].stack(), errors="coerce")
+                    .unstack().fillna(0).sum(axis=1) if work_cols else 0
+                )
+
+            # tot_pop 숫자 변환
+            if "tot_pop" in population_df.columns:
+                population_df["tot_pop"] = pd.to_numeric(
+                    population_df["tot_pop"], errors="coerce"
+                ).fillna(0)
+            for derived_column in ("elder_pop", "worker_pop"):
+                if derived_column in population_df.columns:
+                    population_df[derived_column] = pd.to_numeric(
+                        population_df[derived_column], errors="coerce"
+                    ).fillna(0)
+
+            print(f"  [population] {len(population_df)}개 행정동 로드")
+
+        except (OSError, UnicodeError, ValueError, pd.errors.ParserError) as exc:
+            print(f"  [population] 파일을 읽을 수 없음: {filepath} ({exc}) — 임의 데이터를 사용하지 않음")
+            population_df = pd.DataFrame(columns=[
+                "기준연월", "시도명", "시군구명", "adm_dong",
+                "tot_pop", "elder_pop", "worker_pop",
+            ])
+
+        _pop_df = population_df
+        _pop_df_loaded_at = time.time()
+        return _pop_df
 
 def get_population(adm_dong: str, industry: str, district: str = "") -> dict:
     """
-    행정동명을 받아 업종에 맞는 인구 지표를 반환한다.
+    법정동/행정동명을 받아 업종에 맞는 주민등록 인구 지표를 반환한다.
     반환: { "pop_density": float, "elderly_ratio": float, "worker_ratio": float }
     """
     df  = load_population()
     cfg = INDUSTRY_CONFIG[industry]
 
     scoped = df
-    if district and "시군구명" in df.columns:
-        scoped = df[df["시군구명"].str.contains(district, na=False, regex=False)]
+    normalized_district = _normalize_district_name(district)
+    if "시군구명" in df.columns and not normalized_district:
+        print("  [population] 자치구가 없어 동명이 같은 다른 지역을 구분할 수 없음")
+        return _empty_population_result()
+    if normalized_district and "시군구명" in df.columns:
+        district_names = df["시군구명"].astype(str).map(_normalize_district_name)
+        scoped = df[district_names.eq(normalized_district)]
+        if "시도명" in scoped.columns:
+            scoped = scoped[
+                scoped["시도명"].astype(str).str.contains("서울", na=False, regex=False)
+            ]
         if scoped.empty:
-            scoped = df
+            print(f"  [population] '{normalized_district}' 범위 데이터 없음 - 전국 fallback 하지 않음")
+            return _empty_population_result()
 
-    candidates = [adm_dong]
+    if "adm_dong" not in scoped.columns:
+        print("  [population] 행정동 컬럼 없음 - 데이터 없음")
+        return _empty_population_result()
+
     mapped = map_legal_to_admin_dong(adm_dong, district)
-    if mapped:
-        candidates.append(mapped)
+    admin_names = scoped["adm_dong"].astype(str).str.strip()
 
+    # 명시적 매핑을 최우선으로 사용하고, 매핑 행이 없으면 exact → stem 순서로 찾는다.
     row = scoped.iloc[0:0]
-    for name in candidates:
-        row = scoped[scoped["adm_dong"].str.contains(name, na=False, regex=False)]
+    match_level = "unmatched"
+    if mapped:
+        row = scoped[admin_names.eq(mapped)]
         if not row.empty:
-            break
-
-    # 2차: 앞 2글자로 부분 매칭 (예: '여의도동' → '여의')
-    if row.empty and len(adm_dong) >= 2:
-        row = scoped[scoped["adm_dong"].str.contains(adm_dong[:2], na=False, regex=False)]
+            match_level = "explicit_mapping"
+    if row.empty:
+        row = scoped[admin_names.eq(str(adm_dong or "").strip())]
+        if not row.empty:
+            match_level = "exact"
+        if row.empty:
+            target_stem = _dong_stem(adm_dong)
+            stems = admin_names.map(_dong_stem)
+            row = scoped[stems.eq(target_stem)] if target_stem else scoped.iloc[0:0]
+            if not row.empty:
+                match_level = "stem_aggregate"
 
     if row.empty:
-        print(f"  [population] '{district} {adm_dong}' 매칭 없음 - 데이터 없음")
-        return {
-            "pop_density": None,
-            "elderly_ratio": None,
-            "worker_ratio": None,
-            "matched": False,
-        }
+        # 전체 법정동-행정동 경계표가 없는 프로젝트 데이터의 한계를 보완한다.
+        # 같은 서울 자치구 행정동의 중앙값/가중 비율만 사용하므로 타 시도/타 구가
+        # 섞이지 않고, 구 전체 합계를 동 단위 값처럼 쓰는 스케일 왜곡도 피한다.
+        print(
+            f"  [population] '{district} {adm_dong}' 동 매칭 없음 - "
+            f"{normalized_district} 행정동 중앙값으로 대체"
+        )
+        return _district_population_proxy(scoped, cfg["pop_col"])
 
-    # 복수 매칭 시 tot_pop 최대 행을 대표값으로 사용
-    if len(row) > 1:
-        pop_col = cfg["pop_col"]
-        if pop_col in row.columns:
-            row = row.loc[[pd.to_numeric(row[pop_col], errors="coerce").idxmax()]]
-        else:
-            row = row.iloc[[0]]
-
-    r = row.iloc[0]
-    pop_col = cfg["pop_col"]
-    tot     = float(r.get("tot_pop", 0))
-    safe_tot = tot if tot > 0 else 1.0
-    return {
-        "pop_density":   float(r.get(pop_col,      0)),
-        "elderly_ratio": float(r.get("elder_pop",  0)) / safe_tot,
-        "worker_ratio":  float(r.get("worker_pop", 0)) / safe_tot,
-        "matched":       True,
-    }
+    return _aggregate_population_rows(row, cfg["pop_col"], match_level=match_level)
 
 
 # ════════════════════════════════════════════════════════════
@@ -344,17 +460,13 @@ def _collect_one(loc: dict, industry: str, run_id: str) -> dict | None:
     district = loc.get("district", "")
 
     # 1) 좌표 변환
-    coords = geocode_with_fallback(address, district)
-    if coords is None:
-        print(f"\n  ▸ {address}\n    좌표 변환 실패 — 제외")
-        return None
-    lat, lng, geocode_source = coords
+    lat, lng, geocode_source = geocode_with_fallback(address, district)
 
     # 2) 용도지역 (건물 주용도 기반)
     usage = loc.get("usage", "")   # 건축물대장 MN_USG_CD_NM
     zone  = get_zone_type(lat, lng, usage)
 
-    # 3) 생활인구
+    # 3) 주민등록 인구
     pop_data = get_population(adm_dong, industry, district)
     pop_density = pop_data["pop_density"]
     elderly_ratio = pop_data["elderly_ratio"]
@@ -363,13 +475,18 @@ def _collect_one(loc: dict, industry: str, run_id: str) -> dict | None:
     elderly_label = f"{elderly_ratio:.1%}" if elderly_ratio is not None else "데이터 없음"
     worker_label = f"{worker_ratio:.1%}" if worker_ratio is not None else "데이터 없음"
 
+    coordinate_label = (
+        f"({lat:.5f}, {lng:.5f})"
+        if lat is not None and lng is not None
+        else "미확인 (임의 대체 좌표 사용 안 함)"
+    )
     print(
         f"\n  ▸ {address}\n"
-        f"    좌표: ({lat:.5f}, {lng:.5f})\n"
+        f"    좌표: {coordinate_label}\n"
         f"    용도지역: {zone} (주용도: {usage})\n"
-        f"    유동인구: {pop_label}  "
+        f"    배후 인구(주민등록): {pop_label}  "
         f"노인비율: {elderly_label}  "
-        f"직장인비율: {worker_label}"
+        f"20~59세 인구 비율: {worker_label}"
     )
 
     return {
@@ -385,6 +502,7 @@ def _collect_one(loc: dict, industry: str, run_id: str) -> dict | None:
         "pop_density":    pop_density,
         "elderly_ratio":  elderly_ratio,
         "worker_ratio":   worker_ratio,
+        "population_match_level": pop_data.get("match_level"),
         "floor_area":     loc.get("floor_area"),
         "floors":         loc.get("floors"),
         "basement_floors":loc.get("basement_floors"),
@@ -443,11 +561,11 @@ def save_candidates(candidates: list[dict], db_path: str = DB_PATH):
         INSERT INTO candidates
             (run_id, industry, address, district, adm_dong, lat, lng, geocode_source, zone_type,
              pop_density, elderly_ratio, worker_ratio,
-             floor_area, floors, basement_floors)
+             population_match_level, floor_area, floors, basement_floors)
         VALUES
             (:run_id, :industry, :address, :district, :adm_dong, :lat, :lng, :geocode_source, :zone_type,
              :pop_density, :elderly_ratio, :worker_ratio,
-             :floor_area, :floors, :basement_floors)
+             :population_match_level, :floor_area, :floors, :basement_floors)
     """, candidates)
     conn.commit()
     conn.close()
@@ -482,4 +600,4 @@ if __name__ == "__main__":
     print("\n─── 수집 결과 미리보기 ──────────────────────────────")
     for c in candidates:
         print(f"  {c['address'][:25]:<25} | 용도:{c['zone_type'][:8]:<8} | "
-              f"유동:{c['pop_density']:>5.0f}명")
+              f"배후인구:{c['pop_density']:>5.0f}명")

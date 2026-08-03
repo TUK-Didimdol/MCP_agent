@@ -12,36 +12,14 @@ DECLARATIONS = [
         "name": "collect_and_filter",
         "description": (
             "후보 건물에 데이터를 수집하고 Hard/Soft Filter를 적용해 점수화한다. "
-            "search_buildings 직후에 호출하면 해당 호출에서 발굴한 실제 건물 데이터를 "
-            "DB에서 그대로 가져와 사용하므로 locations를 채울 필요가 없다 (생략 가능). "
-            "search_buildings 없이 사용자가 직접 부른 주소 목록을 분석할 때만 "
-            "locations에 채워서 전달한다. "
+            "반드시 search_buildings 직후 호출한다. 발굴한 실제 건물 데이터는 "
+            "run_id로 DB에서 직접 가져오므로 주소 목록을 인자로 전달하지 않는다. "
             "통과 후보가 부족하면 relax_threshold=true로 기준 완화 가능."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "industry": {"type": "string"},
-                "locations": {
-                    "type": "array",
-                    "description": (
-                        "search_buildings를 호출했다면 생략한다 (DB에 저장된 실제 값을 사용). "
-                        "search_buildings 없이 사용자가 직접 지정한 주소만 분석할 때 채운다."
-                    ),
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "address":         {"type": "string"},
-                            "adm_dong":        {"type": "string"},
-                            "district":        {"type": "string"},
-                            "usage":           {"type": "string",
-                                                "description": "건물 주용도코드명"},
-                            "basement_floors": {"type": "integer",
-                                                "description": "지하층수"},
-                        },
-                        "required": ["address", "adm_dong", "district"],
-                    },
-                },
                 "relax_threshold": {
                     "type": "boolean",
                     "default": False,
@@ -63,15 +41,27 @@ def _locations_from_db(run_id: str) -> list[dict]:
         FROM building_candidates WHERE run_id = ?
     """, (run_id,)).fetchall()
     conn.close()
-    return [{
-        "address":         r["address"],
-        "adm_dong":        r["adm_dong"] or "",
-        "district":        r["district"],
-        "usage":           r["usage"] or "",
-        "basement_floors": r["basement_floors"],
-        "floor_area":      r["floor_area"],
-        "floors":          r["floors"],
-    } for r in rows]
+    unique: dict[str, dict] = {}
+    for r in rows:
+        unique[r["address"]] = {
+            "address":         r["address"],
+            "adm_dong":        r["adm_dong"] or "",
+            "district":        r["district"],
+            "usage":           r["usage"] or "",
+            "basement_floors": r["basement_floors"],
+            "floor_area":      r["floor_area"],
+            "floors":          r["floors"],
+        }
+    return list(unique.values())
+
+
+def _clear_previous_candidate_evaluation(run_id: str) -> None:
+    """완화·확장 재평가 전에 이전 후보/탈락 결과를 지워 run 내 중복을 막는다."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("DELETE FROM candidates WHERE run_id = ?", (run_id,))
+    conn.execute("DELETE FROM rejection_log WHERE run_id = ?", (run_id,))
+    conn.commit()
+    conn.close()
 
 
 def collect_and_filter(args: dict, run_id: str) -> str:
@@ -115,9 +105,10 @@ def collect_and_filter(args: dict, run_id: str) -> str:
     print(f"    └ {len(locations)}개 후보 수집·필터링" + (" [완화 모드]" if relax else ""))
 
     candidates = collect_candidates(industry, locations, run_id)
-    save_candidates(candidates)
     if not candidates:
         return json.dumps({"error": "데이터 수집 실패"})
+    _clear_previous_candidate_evaluation(run_id)
+    save_candidates(candidates)
 
     candidates, hard_excluded = apply_hard_filter(candidates, industry, run_id=run_id)
     if not candidates:
@@ -141,7 +132,7 @@ def collect_and_filter(args: dict, run_id: str) -> str:
         "total":         len(candidates),
         "soft_excluded": len(excluded),
         "passed_count":  len(scored),
-        "need_retry":    len(scored) == 0,
+        "need_retry":    len(scored) < 3,
         "top10": [{
             "run_id":          run_id,
             "address":         c["address"],
@@ -151,6 +142,7 @@ def collect_and_filter(args: dict, run_id: str) -> str:
             "zone_type":       c.get("zone_type", ""),
             "pop_density":     round(c.get("pop_density", 0)),
             "worker_ratio":    round(c.get("worker_ratio", 0), 3),
+            "population_match_level": c.get("population_match_level"),
             "soft_score":      round(c.get("soft_score", 0), 1),
             "floor_area":      c.get("floor_area"),
             "floors":          c.get("floors"),

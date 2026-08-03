@@ -1,13 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { CandidateCard, type Candidate } from "./CandidateCard";
-import { CandidateMap } from "./CandidateMap";
+import { CandidateCard, type Candidate, type CandidateCardData } from "./CandidateCard";
+import {
+  CandidateMap,
+  type MapCandidate,
+  type MapFocusTarget,
+} from "./CandidateMap";
 import { RejectedList } from "./RejectedList";
 import { WebInsights } from "./WebInsights";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8002";
 const SHOW_AI_RAW_REPORT = process.env.NEXT_PUBLIC_SHOW_AI_RAW_REPORT === "true";
 
 type Props = {
@@ -38,20 +42,27 @@ function toFiniteNumber(value: unknown): number | null {
 function formatPopulation(value: unknown) {
   const numberValue = toFiniteNumber(value);
   return numberValue == null
-    ? "유동인구 데이터 없음"
-    : `유동인구 ${Math.round(numberValue).toLocaleString()}명`;
+    ? "배후 인구 데이터 없음"
+    : `배후 인구 ${Math.round(numberValue).toLocaleString()}명`;
 }
 
 function formatWorkerRatio(value: unknown) {
   const numberValue = toFiniteNumber(value);
   return numberValue == null
-    ? "직장인비율 데이터 없음"
-    : `직장인비율 ${(numberValue * 100).toFixed(1)}%`;
+    ? "20~59세 비율 데이터 없음"
+    : `20~59세 비율 ${(numberValue * 100).toFixed(1)}%`;
 }
 
 function formatFloorArea(value: unknown) {
   const numberValue = toFiniteNumber(value);
   return numberValue == null ? null : `연면적 ${Math.round(numberValue).toLocaleString()}㎡`;
+}
+
+function formatRentEstimate(value: unknown) {
+  const numberValue = toFiniteNumber(value);
+  return numberValue == null
+    ? null
+    : `월 환산 약 ${Math.round(numberValue / 10_000).toLocaleString()}만원`;
 }
 
 function average(values: number[]) {
@@ -101,8 +112,8 @@ function CandidateComparisonSummary({ top3 }: { top3: Candidate[] }) {
           <p className="text-xs font-medium text-[var(--muted)]">수요 측면</p>
           <p className="mt-1 text-sm leading-relaxed text-[var(--foreground)]">
             {strongestDemand
-              ? `${strongestDemand.address}의 유동인구가 가장 높습니다.`
-              : "유동인구 비교 데이터가 부족합니다."}
+              ? `${strongestDemand.address}의 배후 인구가 가장 높습니다.`
+              : "배후 인구 비교 데이터가 부족합니다."}
           </p>
         </div>
 
@@ -110,8 +121,8 @@ function CandidateComparisonSummary({ top3 }: { top3: Candidate[] }) {
           <p className="text-xs font-medium text-[var(--muted)]">운영 수요</p>
           <p className="mt-1 text-sm leading-relaxed text-[var(--foreground)]">
             {strongestWorker
-              ? `${strongestWorker.address}의 직장인 비율이 가장 높습니다.`
-              : "직장인 비율 비교 데이터가 부족합니다."}
+              ? `${strongestWorker.address}의 20~59세 인구 비율이 가장 높습니다.`
+              : "20~59세 인구 비율 비교 데이터가 부족합니다."}
           </p>
         </div>
 
@@ -194,16 +205,21 @@ function AdditionalCandidates({ runId }: { runId: string }) {
                   {formatFloorArea(candidate.floor_area)}
                 </span>
               )}
-              {candidate.geocode_source === "district_center" && (
-                <span className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--muted)]">
-                  좌표: 구 중심 근사
-                </span>
-              )}
               {toFiniteNumber(candidate.floors) != null && (
                 <span className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--muted)]">
                   지상 {toFiniteNumber(candidate.floors)}층
                   {toFiniteNumber(candidate.basement_floors) != null &&
                     ` / 지하 ${toFiniteNumber(candidate.basement_floors)}층`}
+                </span>
+              )}
+              {toFiniteNumber(candidate.rent_rate_thousand_sqm) != null && candidate.rent_market && (
+                <span className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--muted)]">
+                  임대 단가 {(toFiniteNumber(candidate.rent_rate_thousand_sqm)! / 10).toFixed(1)}만원/㎡ · {candidate.rent_market}
+                </span>
+              )}
+              {formatRentEstimate(candidate.estimated_monthly_rent_won) && (
+                <span className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--muted)]">
+                  {formatRentEstimate(candidate.estimated_monthly_rent_won)}
                 </span>
               )}
             </div>
@@ -216,6 +232,22 @@ function AdditionalCandidates({ runId }: { runId: string }) {
 
 export function ResultsView({ runId, top3, result }: Props) {
   const [showReport, setShowReport] = useState(false);
+  const [focusTarget, setFocusTarget] = useState<MapFocusTarget | null>(null);
+  const [selectedMapCandidate, setSelectedMapCandidate] = useState<MapCandidate | null>(null);
+
+  const handleCandidateClick = useCallback((candidate: MapCandidate) => {
+    setSelectedMapCandidate((current) => {
+      const isSameCandidate =
+        current?.address === candidate.address &&
+        current.lat === candidate.lat &&
+        current.lng === candidate.lng;
+      return isSameCandidate ? null : candidate;
+    });
+  }, []);
+
+  const focusCandidate = useCallback((candidate: Candidate) => {
+    setFocusTarget({ address: candidate.address });
+  }, []);
 
   if (top3.length === 0) {
     if (!result || !SHOW_AI_RAW_REPORT) return null;
@@ -226,16 +258,46 @@ export function ResultsView({ runId, top3, result }: Props) {
     );
   }
 
+  const selectedTopCandidate = selectedMapCandidate
+    ? top3.find((candidate) => candidate.address === selectedMapCandidate.address)
+    : null;
+  const selectedCandidateDetails: CandidateCardData | null = selectedMapCandidate
+    ? selectedTopCandidate ?? { ...selectedMapCandidate, final_reason: null }
+    : null;
+
   return (
     <div className="space-y-6">
-      <CandidateMap runId={runId} />
+      <CandidateMap
+        runId={runId}
+        focusTarget={focusTarget}
+        onCandidateClick={handleCandidateClick}
+      />
+
+      {selectedCandidateDetails && (
+        <section aria-live="polite" className="space-y-2">
+          <CandidateCard candidate={selectedCandidateDetails} />
+          <p className="px-1 text-xs text-[var(--muted)]">
+            같은 지도 마커를 다시 누르면 상세 정보가 닫힙니다.
+          </p>
+        </section>
+      )}
 
       <div className="space-y-4">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
-          추천 TOP {top3.length}
-        </h2>
+        <div>
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
+            추천 TOP {top3.length}
+          </h2>
+          <p className="mt-1 text-xs text-[var(--muted)]">
+            후보 카드를 누르면 해당 위치가 지도 중심으로 이동합니다.
+          </p>
+        </div>
         {top3.map((c) => (
-          <CandidateCard key={c.address} candidate={c} />
+          <CandidateCard
+            key={c.address}
+            candidate={c}
+            onClick={() => focusCandidate(c)}
+            isActive={focusTarget?.address === c.address}
+          />
         ))}
       </div>
 

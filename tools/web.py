@@ -331,6 +331,6 @@ def get_rejection_log(args: dict, run_id: str) -> str:
             and str(log.get("actual")) in ("0", "0.0", "0.00")
             and "pop_density=0.00" in str(log.get("reason", ""))
         ):
-            log["reason"] = "생활인구 데이터가 행정동 기준으로 매칭되지 않아 제외 기준을 확인할 수 없습니다."
+            log["reason"] = "주민등록 인구가 행정동 기준으로 매칭되지 않아 제외 기준을 확인할 수 없습니다."
     print(f"    └ 탈락 기록 {len(logs)}개")
     return json.dumps({"logs": logs}, ensure_ascii=False)

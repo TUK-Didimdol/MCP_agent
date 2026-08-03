@@ -43,6 +43,8 @@ TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 # ── 데이터 파일 경로 ──────────────────────────────────────────
 BUILDINGS_FILE  = _project_path("data/seoul_buildings.csv")
 POPULATION_FILE = _project_path("data/living_population.csv")
+RENT_FILE       = _project_path("data/rent.csv")
+RENT_MARKET_FILE = _project_path("mappings/rent_market_locations.csv")
 LEGAL_DONG_MAPPING_FILE = _project_path("mappings/legal_to_admin_dong.csv")
 RESULTS_DIR     = _project_path("results")
 
@@ -71,7 +73,6 @@ FULL_SCORE_MULTIPLIER = 2.0   # 기준값의 N배 이상이면 만점
 # db_setup.py의 districts 테이블에서 관리하며, districts.py의 함수
 # (get_adjacent_districts, get_bbox, get_district_center)로 조회한다.
 
-# 임대료 관련 코드는 전부 제거했다 (매물 단위 실제 데이터 없이 구 평균만
-# 넣으면 "임대료비율 100%"처럼 실제 데이터인 것으로 보이는 문제가 있었음).
-# 추후 부동산 실거래가 API 등으로 매물 단위 데이터를 확보하면 재도입 가능
-# — collector.py에 임대료 조회 함수 추가 + db_setup.py에 soft filter 룰 추가.
+# 임대료는 후보 탈락용 필터가 아니라 지역 간 비교의 비용 지표로만 사용한다.
+# rent.py가 2026년 1분기 조사상권 단가를 후보 주소·좌표에 매칭하며,
+# 실제 매물 계약가가 아니므로 후보의 soft_score에는 반영하지 않는다.

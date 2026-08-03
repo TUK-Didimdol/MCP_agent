@@ -14,6 +14,25 @@ from run_overrides import apply_overrides
 MAX_SCORE = 100.0
 
 
+def _relax_rules(rules: list[dict], multiplier: float) -> list[dict]:
+    """연산자 방향에 맞춰 제외 임계값을 완화한 새 룰 목록을 반환한다."""
+    if multiplier < 1.0:
+        raise ValueError("relax_multiplier는 1.0 이상이어야 합니다.")
+    relaxed = []
+    for rule in rules:
+        threshold = rule.get("threshold")
+        if threshold is None:
+            relaxed.append(dict(rule))
+            continue
+
+        if rule.get("operator") == ">=":
+            threshold = threshold / multiplier
+        elif rule.get("operator") == "<=":
+            threshold = threshold * multiplier
+        relaxed.append({**rule, "threshold": threshold})
+    return relaxed
+
+
 # ════════════════════════════════════════════════════════════
 # 1. filter_rules에서 soft 룰 로드
 # ════════════════════════════════════════════════════════════
@@ -147,8 +166,9 @@ def apply_soft_filter(
     industry   : 'MFC'
     db_path    : SQLite DB 경로
     run_id     : 이번 분석의 adjust_filter_rules 임시 조정을 반영하려면 지정
-    relax_multiplier : 1.0보다 크면 threshold를 그만큼 나눠 완화한다 (이번 호출에만 적용,
-                       DB나 다른 호출에는 전혀 영향 없음)
+    relax_multiplier : 1.0보다 크면 연산자 방향에 맞게 threshold를 완화한다
+                       (`>=`는 나누고 `<=`는 곱함). 이번 호출에만 적용되며
+                       DB나 다른 호출에는 전혀 영향 없음.
 
     Returns
     -------
@@ -161,10 +181,7 @@ def apply_soft_filter(
         return candidates, []
 
     if relax_multiplier != 1.0:
-        rules = [
-            {**r, "threshold": (r["threshold"] / relax_multiplier) if r["threshold"] else None}
-            for r in rules
-        ]
+        rules = _relax_rules(rules, relax_multiplier)
 
     total_weight = sum(r["weight"] for r in rules)
     if abs(total_weight - 1.0) > 0.01:
@@ -206,7 +223,7 @@ def apply_soft_filter(
                 if failed:
                     if raw_actual is None and field in ("pop_density", "worker_ratio", "elderly_ratio"):
                         exclude_reason = (
-                            f"{field} 데이터 없음 — 생활인구 행정동 매칭 실패로 제외 기준을 확인할 수 없음"
+                            f"{field} 데이터 없음 — 주민등록 인구 행정동 매칭 실패로 제외 기준을 확인할 수 없음"
                         )
                         _log_rejection(cand, rule, exclude_reason, cur, actual_label="데이터 없음")
                     else:

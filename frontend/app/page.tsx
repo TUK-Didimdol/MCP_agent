@@ -12,7 +12,7 @@ import {
   type Conditions,
 } from "./lib/buildQuery";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8002";
 const ANALYZE_API_TOKEN = process.env.NEXT_PUBLIC_ANALYZE_API_TOKEN || "";
 const MAX_COMPARE = 3;
 
@@ -45,6 +45,7 @@ export default function Home() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const conditionErrors = validateConditions(conditions);
+  const hasRequiredDistricts = mode === "multi" ? districts.length >= 2 : districts.length >= 1;
 
   function chooseMode(m: Mode) {
     setMode(m);
@@ -74,8 +75,8 @@ export default function Home() {
             subtitle: "선택한 구에서 조건에 맞는 MFC 후보지를 찾아 순위를 매깁니다.",
           }
         : {
-            title: `비교할 구를 최대 ${MAX_COMPARE}개 선택하세요`,
-            subtitle: "선택한 구들의 분석 결과를 한 화면에서 나란히 비교합니다.",
+            title: `비교할 구를 2~${MAX_COMPARE}개 선택하세요`,
+            subtitle: "두 곳 이상을 선택하면 동일한 조건으로 분석해 나란히 비교합니다.",
           };
     }
     return {
@@ -85,7 +86,7 @@ export default function Home() {
   }
 
   async function handleSubmit() {
-    if (!mode || districts.length === 0 || submitting) return;
+    if (!mode || !hasRequiredDistricts || submitting) return;
     if (conditionErrors.length > 0) {
       setSubmitError(conditionErrors[0]);
       return;
@@ -173,7 +174,7 @@ export default function Home() {
               <button
                 type="button"
                 onClick={() => setWizardStep("conditions")}
-                disabled={districts.length === 0}
+                disabled={!hasRequiredDistricts}
                 className="rounded-xl bg-[var(--accent)] px-6 py-2.5 text-sm font-medium text-[var(--accent-foreground)] disabled:opacity-40 transition-opacity hover:opacity-90"
               >
                 다음
@@ -213,7 +214,7 @@ export default function Home() {
               <button
                 type="button"
                 onClick={handleSubmit}
-                disabled={submitting || conditionErrors.length > 0}
+                disabled={submitting || !hasRequiredDistricts || conditionErrors.length > 0}
                 className="rounded-xl bg-[var(--accent)] px-6 py-2.5 text-sm font-medium text-[var(--accent-foreground)] disabled:opacity-40 transition-opacity hover:opacity-90"
               >
                 {submitting ? "분석 요청 중..." : "분석 시작"}
